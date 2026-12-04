@@ -1,0 +1,1046 @@
+/**
+ * TATHASTU — construction coordination platform
+ * Server script (Google Apps Script). Data lives in a Google Sheet, files in Google Drive.
+ *
+ * FIRST-TIME SETUP (see the setup guide for pictures):
+ *   1. Put your own email and name in ADMIN_EMAIL / ADMIN_NAME below.
+ *   2. Choose the function "setup" in the toolbar and press Run. Allow the permissions.
+ *   3. Deploy > New deployment > Web app > Execute as: Me, Who has access: Anyone.
+ */
+
+const ADMIN_EMAIL = 'your.email@gmail.com';   // <-- change this before running setup
+const ADMIN_NAME  = 'Sameer';                 // <-- your name
+
+const VERSION = '1.0.0';
+const TOKEN_DAYS = 180;
+
+/* ----------------------------------------------------------------------------------------
+ * TABLES (one tab each in the "Tathastu Database" sheet)
+ * ------------------------------------------------------------------------------------- */
+const TABLES = {
+  users:        ['id','email','name','role','title','phone','homes','active','lang','createdAt'],
+  subprojects:  ['id','name','stage','sort'],
+  settings:     ['key','value'],
+  subcons:      ['id','trade','name','phone','subs','addedBy','createdAt'],
+  drawings:     ['id','group','sub','title','rev','files','note','status',
+                 'vastu','vastuBy','vastuAt','vastuNote','owner','ownerBy','ownerAt','ownerNote',
+                 'pushedAt','builder','builderBy','builderAt','builderNote','createdBy','createdAt','updatedAt'],
+  reports:      ['id','date','workers','tasks','achieved','pending','attention','photos','used',
+                 'subconsOnSite','morningAt','eveningAt','by','updatedAt'],
+  materials:    ['id','name','unit','makes','needMake','needGrade','needExpiry','sort'],
+  deliveries:   ['id','date','material','make','grade','qty','unit','mode','sub','supplier','expiry',
+                 'files','onList','decision','decidedBy','decidedAt','decisionNote','by','createdAt'],
+  usage:        ['id','date','material','qty','sub','note','report','by','createdAt'],
+  issues:       ['id','kind','sub','title','body','severity','location','photos','assignee','subcon',
+                 'status','fixPhotos','fixNote','by','createdAt','updatedAt','closedBy','closedAt'],
+  queries:      ['id','sub','to','title','body','photos','refType','refId','status','answer',
+                 'answerPhotos','answeredAt','by','createdAt','closedAt'],
+  suggestions:  ['id','sub','title','body','photos','status','decidedBy','decidedAt','decisionNote','by','createdAt'],
+  extrawork:    ['id','sub','title','why','days','material','photos','arch','archBy','archAt','archNote',
+                 'owner','ownerBy','ownerAt','ownerNote','status','by','createdAt'],
+  changes:      ['id','sub','title','why','askedBy','days','status','decidedBy','decidedAt','decisionNote','by','createdAt'],
+  approvals:    ['id','kind','sub','title','body','files','required','votes','status','by','createdAt'],
+  comments:     ['id','refType','refId','text','photos','by','createdAt'],
+  channels:     ['id','name','members','by','createdAt'],
+  messages:     ['id','channel','text','photos','by','createdAt'],
+  documents:    ['id','sub','title','category','files','by','createdAt'],
+  notifications:['id','user','title','body','link','read','createdAt'],
+  tokens:       ['token','user','createdAt'],
+  activity:     ['id','by','text','refType','refId','createdAt'],
+  progress:     ['id','from','to','subs','summary','by','createdAt'],
+};
+const JSON_COLS = {
+  homes:1, files:1, workers:1, tasks:1, photos:1, used:1, subconsOnSite:1, makes:1, fixPhotos:1,
+  required:1, votes:1, members:1, subs:1, answerPhotos:1
+};
+const BOOL_COLS = { active:1, needMake:1, needGrade:1, needExpiry:1, onList:1, read:1 };
+
+/* ----------------------------------------------------------------------------------------
+ * SETUP — run once from the editor
+ * ------------------------------------------------------------------------------------- */
+function setup() {
+  const props = PropertiesService.getScriptProperties();
+  if (ADMIN_EMAIL.indexOf('your.email') === 0) throw new Error('First put your own email in ADMIN_EMAIL at the top of this file.');
+  let folder;
+  if (props.getProperty('FOLDER_ID')) folder = DriveApp.getFolderById(props.getProperty('FOLDER_ID'));
+  else { folder = DriveApp.createFolder('Tathastu'); props.setProperty('FOLDER_ID', folder.getId()); }
+  let ss;
+  if (props.getProperty('DB_ID')) ss = SpreadsheetApp.openById(props.getProperty('DB_ID'));
+  else {
+    ss = SpreadsheetApp.create('Tathastu Database');
+    DriveApp.getFileById(ss.getId()).moveTo(folder);
+    props.setProperty('DB_ID', ss.getId());
+  }
+  Object.keys(TABLES).forEach(function (name) {
+    let sh = ss.getSheetByName(name);
+    if (!sh) sh = ss.insertSheet(name);
+    const cols = TABLES[name];
+    sh.getRange('A:AZ').setNumberFormat('@');
+    sh.getRange(1, 1, 1, cols.length).setValues([cols]).setFontWeight('bold').setBackground('#1D2433').setFontColor('#ffffff');
+    sh.setFrozenRows(1);
+  });
+  const first = ss.getSheetByName('Sheet1'); if (first) ss.deleteSheet(first);
+  if (!props.getProperty('SECRET')) props.setProperty('SECRET', Utilities.getUuid() + Utilities.getUuid());
+
+  DB.reset();
+  if (!DB.all('users').some(function (u) { return lc(u.email) === lc(ADMIN_EMAIL); })) {
+    DB.insert('users', { id: uid(), email: lc(ADMIN_EMAIL), name: ADMIN_NAME, role: 'owner', title: 'Owner',
+      phone: '', homes: [], active: true, lang: 'en', createdAt: now() });
+  }
+  if (!DB.all('subprojects').length) {
+    ['Home 1', 'Home 2', 'Home 3', 'Common Lawn'].forEach(function (n, i) {
+      DB.insert('subprojects', { id: uid(), name: n, stage: 'Not started', sort: i + 1 });
+    });
+  }
+  if (!DB.all('materials').length) {
+    [['Cement', 'bags', true, true, true], ['Bricks', 'nos', true, false, false], ['TMT steel', 'kg', true, true, false],
+     ['Sand', 'cft', false, false, false], ['Aggregate', 'cft', false, false, false], ['AAC blocks', 'nos', true, false, false],
+     ['Tiles', 'sq ft', true, true, false], ['Waterproofing', 'litres', true, false, true], ['Pipes', 'm', true, true, false],
+     ['Electrical wire', 'coils', true, true, false], ['Other', 'nos', false, false, false]
+    ].forEach(function (m, i) {
+      DB.insert('materials', { id: uid(), name: m[0], unit: m[1], makes: [], needMake: m[2], needGrade: m[3], needExpiry: m[4], sort: i + 1 });
+    });
+  }
+  if (!DB.all('channels').length) {
+    DB.insert('channels', { id: uid(), name: 'Everyone', members: [], by: '', createdAt: now() });
+  }
+  if (!DB.find('settings', 'approvingOwner')) DB.insert('settings', { key: 'approvingOwner', value: '' });
+  if (!DB.find('settings', 'projectName')) DB.insert('settings', { key: 'projectName', value: 'Our new homes' });
+
+  ScriptApp.getProjectTriggers().forEach(function (t) {
+    if (t.getHandlerFunction() === 'dailyDigest') ScriptApp.deleteTrigger(t);
+  });
+  ScriptApp.newTrigger('dailyDigest').timeBased().atHour(20).everyDays(1).create();
+  Logger.log('Setup done. Database: ' + ss.getUrl() + '  Folder: ' + folder.getUrl());
+}
+
+/*
+ * Optional settings live in Project Settings → Script properties (no code changes needed):
+ *   APP_URL               the app address from GitHub Pages, ending with /   e.g. https://name.github.io/tathastu/
+ *   FCM_SERVICE_ACCOUNT   the whole text of the Firebase service-account key file (phone notifications)
+ *   GEMINI_API_KEY        key from aistudio.google.com (assistant)
+ *   GEMINI_MODEL          optional, default gemini-flash-latest
+ */
+
+/** Test that email and notifications work: run it and check your inbox / phone. */
+function testNotification() {
+  DB.reset();
+  const u = DB.all('users').find(function (x) { return lc(x.email) === lc(ADMIN_EMAIL); });
+  notify([u.id], 'Tathastu test', 'If you can read this, notifications work.', 'home', null);
+  Logger.log('Sent to ' + u.name + '. Push tokens: ' + DB.all('tokens').filter(function (t) { return t.user === u.id; }).length);
+}
+
+/* ----------------------------------------------------------------------------------------
+ * WEB ENDPOINTS
+ * ------------------------------------------------------------------------------------- */
+function doGet() {
+  return out({ ok: true, app: 'Tathastu', version: VERSION });
+}
+
+function doPost(e) {
+  let req;
+  try { req = JSON.parse(e.postData.contents); } catch (err) { return out({ ok: false, error: 'Bad request' }); }
+  try {
+    DB.reset();
+    const action = req.action;
+    if (action === 'auth_request') return out(authRequest(req.payload || {}));
+    if (action === 'auth_verify') return out(authVerify(req.payload || {}));
+    const me = userFromToken(req.token);
+    if (!me) return out({ ok: false, error: 'LOGIN', message: 'Please log in again.' });
+    const fn = ACTIONS[action];
+    if (!fn) return out({ ok: false, error: 'Unknown action ' + action });
+    const readOnly = action === 'bootstrap' || action.indexOf('assistant_') === 0;
+    let result;
+    if (readOnly) result = fn(me, req.payload || {});
+    else {
+      const lock = LockService.getScriptLock();
+      lock.waitLock(25000);
+      try { result = fn(me, req.payload || {}); } finally { lock.releaseLock(); }
+    }
+    if (!readOnly && !(result && result.sync === false)) { DB.reset(); result = Object.assign({ ok: true }, result || {}, { data: bootstrap(me) }); }
+    return out(Object.assign({ ok: true }, result || {}));
+  } catch (err) {
+    return out({ ok: false, error: String(err && err.message || err) });
+  }
+}
+
+function out(obj) {
+  return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
+}
+
+/* ----------------------------------------------------------------------------------------
+ * DATABASE LAYER (Google Sheets)
+ * ------------------------------------------------------------------------------------- */
+const DB = {
+  _ss: null, _rows: {},
+  reset: function () { this._ss = null; this._rows = {}; },
+  ss: function () {
+    if (!this._ss) {
+      const id = PropertiesService.getScriptProperties().getProperty('DB_ID');
+      if (!id) throw new Error('Setup has not been run yet.');
+      this._ss = SpreadsheetApp.openById(id);
+    }
+    return this._ss;
+  },
+  sheet: function (t) { return this.ss().getSheetByName(t); },
+  all: function (t) {
+    if (this._rows[t]) return this._rows[t];
+    const sh = this.sheet(t), cols = TABLES[t];
+    const n = sh.getLastRow();
+    let rows = [];
+    if (n > 1) {
+      const vals = sh.getRange(2, 1, n - 1, cols.length).getValues();
+      rows = vals.filter(function (r) { return r[0] !== '' && r[0] !== null; }).map(function (r) {
+        const o = {};
+        cols.forEach(function (c, i) { o[c] = decodeCell(c, r[i]); });
+        return o;
+      });
+    }
+    this._rows[t] = rows;
+    return rows;
+  },
+  find: function (t, id) { return this.all(t).find(function (r) { return String(r[TABLES[t][0]]) === String(id); }) || null; },
+  insert: function (t, obj) {
+    const cols = TABLES[t];
+    this.sheet(t).appendRow(cols.map(function (c) { return encodeCell(c, obj[c]); }));
+    if (this._rows[t]) this._rows[t].push(obj);
+    return obj;
+  },
+  update: function (t, id, patch) {
+    const cols = TABLES[t], sh = this.sheet(t);
+    const n = sh.getLastRow(); if (n < 2) throw new Error('Not found');
+    const keys = sh.getRange(2, 1, n - 1, 1).getValues();
+    for (let i = 0; i < keys.length; i++) {
+      if (String(keys[i][0]) === String(id)) {
+        const cur = this.find(t, id) || {};
+        const merged = Object.assign({}, cur, patch);
+        sh.getRange(i + 2, 1, 1, cols.length).setValues([cols.map(function (c) { return encodeCell(c, merged[c]); })]);
+        if (this._rows[t]) {
+          const idx = this._rows[t].findIndex(function (r) { return String(r[cols[0]]) === String(id); });
+          if (idx >= 0) this._rows[t][idx] = merged;
+        }
+        return merged;
+      }
+    }
+    throw new Error('Record not found');
+  },
+  remove: function (t, id) {
+    const sh = this.sheet(t), n = sh.getLastRow(); if (n < 2) return;
+    const keys = sh.getRange(2, 1, n - 1, 1).getValues();
+    for (let i = keys.length - 1; i >= 0; i--) if (String(keys[i][0]) === String(id)) sh.deleteRow(i + 2);
+    if (this._rows[t]) this._rows[t] = this._rows[t].filter(function (r) { return String(r[TABLES[t][0]]) !== String(id); });
+  }
+};
+
+function encodeCell(c, v) {
+  if (v === undefined || v === null) return '';
+  if (JSON_COLS[c]) return JSON.stringify(v);
+  if (BOOL_COLS[c]) return v ? 'TRUE' : 'FALSE';
+  return String(v);
+}
+function decodeCell(c, v) {
+  if (v instanceof Date) v = v.toISOString();
+  if (JSON_COLS[c]) { if (v === '' || v === null) return c === 'votes' || c === 'workers' ? {} : []; try { return JSON.parse(v); } catch (e) { return []; } }
+  if (BOOL_COLS[c]) return v === true || String(v).toUpperCase() === 'TRUE';
+  return v === null ? '' : String(v);
+}
+
+/* ----------------------------------------------------------------------------------------
+ * HELPERS
+ * ------------------------------------------------------------------------------------- */
+function uid() { return Utilities.getUuid().replace(/-/g, '').slice(0, 12); }
+function now() { return new Date().toISOString(); }
+function lc(s) { return String(s || '').trim().toLowerCase(); }
+function today() { return Utilities.formatDate(new Date(), 'Asia/Kolkata', 'yyyy-MM-dd'); }
+function must(cond, msg) { if (!cond) throw new Error(msg); }
+function clean(s, max) { return String(s == null ? '' : s).slice(0, max || 4000); }
+function prop(k) { return PropertiesService.getScriptProperties().getProperty(k) || ''; }
+function setting(k) { const s = DB.find('settings', k); return s ? s.value : ''; }
+
+function users() { return DB.all('users').filter(function (u) { return u.active; }); }
+function byRole(role) { return users().filter(function (u) { return u.role === role; }).map(function (u) { return u.id; }); }
+function owners() { return byRole('owner'); }
+function approverIds() { const a = setting('approvingOwner'); return a ? [a] : owners(); }
+function isOwner(u) { return u.role === 'owner'; }
+function isApprover(u) { const a = setting('approvingOwner'); return a ? a === u.id : isOwner(u); }
+function userName(id) { const u = DB.find('users', id); return u ? u.name : ''; }
+function subName(id) { const s = DB.find('subprojects', id); return s ? s.name : 'Whole project'; }
+function log(me, text, refType, refId) {
+  DB.insert('activity', { id: uid(), by: me.id, text: clean(text, 300), refType: refType || '', refId: refId || '', createdAt: now() });
+}
+function roleCan(me, roles) { must(roles.indexOf(me.role) >= 0, 'You do not have permission for this.'); }
+
+/* ----------------------------------------------------------------------------------------
+ * FILES (Google Drive)
+ * ------------------------------------------------------------------------------------- */
+function saveFiles(list, sub, kind) {
+  if (!list || !list.length) return [];
+  const root = DriveApp.getFolderById(prop('FOLDER_ID'));
+  const filesRoot = childFolder(root, 'Files');
+  const subF = childFolder(filesRoot, sub ? subName(sub) : 'Whole project');
+  const kindF = childFolder(subF, kind || 'Other');
+  return list.slice(0, 12).map(function (f) {
+    must(f && f.data, 'Empty file');
+    const blob = Utilities.newBlob(Utilities.base64Decode(f.data), f.type || 'application/octet-stream',
+      clean(f.name || 'file', 120));
+    const file = kindF.createFile(blob);
+    try { file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW); } catch (e) {}
+    return { id: file.getId(), name: file.getName(), type: f.type || '' };
+  });
+}
+function childFolder(parent, name) {
+  const it = parent.getFoldersByName(name);
+  return it.hasNext() ? it.next() : parent.createFolder(name);
+}
+
+/* ----------------------------------------------------------------------------------------
+ * LOGIN — a 6-digit code is emailed; the app keeps a signed token for 180 days
+ * ------------------------------------------------------------------------------------- */
+function authRequest(p) {
+  const email = lc(p.email);
+  const u = users().find(function (x) { return lc(x.email) === email; });
+  if (!u) return { ok: false, error: 'This email is not invited yet. Ask an owner to add you in Contacts.' };
+  const cache = CacheService.getScriptCache();
+  const sent = Number(cache.get('otpcount:' + email) || 0);
+  if (sent >= 5) return { ok: false, error: 'Too many codes asked. Try again in an hour.' };
+  const code = String(Math.floor(100000 + Math.random() * 900000));
+  cache.put('otp:' + email, code, 600);
+  cache.put('otpcount:' + email, String(sent + 1), 3600);
+  MailApp.sendEmail({
+    to: email, subject: 'Tathastu login code: ' + code, name: 'Tathastu',
+    htmlBody: '<div style="font-family:sans-serif;font-size:16px">Namaste ' + esc(u.name) + ',<br><br>Your Tathastu login code is<br>' +
+      '<div style="font-size:32px;font-weight:bold;letter-spacing:6px;margin:12px 0">' + code + '</div>It works for 10 minutes.</div>'
+  });
+  return { ok: true };
+}
+function authVerify(p) {
+  const email = lc(p.email), cache = CacheService.getScriptCache();
+  const code = cache.get('otp:' + email);
+  const tries = Number(cache.get('otptry:' + email) || 0);
+  if (tries >= 6) return { ok: false, error: 'Too many wrong codes. Ask for a new code later.' };
+  if (!code || code !== String(p.code || '').trim()) {
+    cache.put('otptry:' + email, String(tries + 1), 600);
+    return { ok: false, error: 'Wrong or expired code.' };
+  }
+  cache.remove('otp:' + email); cache.remove('otptry:' + email);
+  const u = users().find(function (x) { return lc(x.email) === email; });
+  return { ok: true, token: makeToken(u.id), data: bootstrap(u) };
+}
+function makeToken(userId) {
+  const exp = Date.now() + TOKEN_DAYS * 864e5;
+  const body = userId + '.' + exp;
+  return body + '.' + sign(body);
+}
+function sign(s) {
+  return Utilities.base64EncodeWebSafe(Utilities.computeHmacSha256Signature(s, prop('SECRET'))).replace(/=+$/, '');
+}
+function userFromToken(t) {
+  if (!t) return null;
+  const parts = String(t).split('.');
+  if (parts.length !== 3) return null;
+  if (sign(parts[0] + '.' + parts[1]) !== parts[2]) return null;
+  if (Number(parts[1]) < Date.now()) return null;
+  const u = DB.find('users', parts[0]);
+  return u && u.active ? u : null;
+}
+
+/* ----------------------------------------------------------------------------------------
+ * NOTIFICATIONS — in-app list + phone push (Firebase Cloud Messaging)
+ * ------------------------------------------------------------------------------------- */
+function notify(userIds, title, body, link, actor) {
+  const ids = (userIds || []).filter(function (id, i, a) { return id && a.indexOf(id) === i && (!actor || id !== actor.id); });
+  if (!ids.length) return;
+  ids.forEach(function (id) {
+    DB.insert('notifications', { id: uid(), user: id, title: clean(title, 140), body: clean(body, 300), link: link || '', read: false, createdAt: now() });
+  });
+  try { pushTo(ids, title, body, link); } catch (e) { console.log('push failed: ' + e); }
+}
+function pushTo(userIds, title, body, link) {
+  const sa = prop('FCM_SERVICE_ACCOUNT');
+  if (!sa) return;
+  const tokens = DB.all('tokens').filter(function (t) { return userIds.indexOf(t.user) >= 0; });
+  if (!tokens.length) return;
+  const cred = JSON.parse(sa);
+  const access = fcmAccessToken(cred);
+  const appUrl = prop('APP_URL');
+  const url = 'https://fcm.googleapis.com/v1/projects/' + cred.project_id + '/messages:send';
+  const reqs = tokens.map(function (t) {
+    return {
+      url: url, method: 'post', contentType: 'application/json', muteHttpExceptions: true,
+      headers: { Authorization: 'Bearer ' + access },
+      payload: JSON.stringify({ message: {
+        token: t.token,
+        data: { title: String(title), body: String(body), link: String(link || '') },
+        webpush: {
+          headers: { Urgency: 'high' },
+          notification: { title: String(title), body: String(body), icon: appUrl ? appUrl + 'icons/icon-192.png' : undefined, badge: appUrl ? appUrl + 'icons/badge-72.png' : undefined },
+          fcm_options: appUrl ? { link: appUrl + '#' + (link || 'home') } : undefined
+        }
+      } })
+    };
+  });
+  const res = UrlFetchApp.fetchAll(reqs);
+  res.forEach(function (r, i) {
+    const code = r.getResponseCode();
+    if (code === 404 || (code === 400 && /UNREGISTERED|INVALID_ARGUMENT/.test(r.getContentText()))) DB.remove('tokens', tokens[i].token);
+  });
+}
+function fcmAccessToken(cred) {
+  const cache = CacheService.getScriptCache();
+  const hit = cache.get('fcm_access'); if (hit) return hit;
+  const header = Utilities.base64EncodeWebSafe(JSON.stringify({ alg: 'RS256', typ: 'JWT' })).replace(/=+$/, '');
+  const t = Math.floor(Date.now() / 1000);
+  const claim = Utilities.base64EncodeWebSafe(JSON.stringify({
+    iss: cred.client_email, scope: 'https://www.googleapis.com/auth/firebase.messaging',
+    aud: 'https://oauth2.googleapis.com/token', iat: t, exp: t + 3600
+  })).replace(/=+$/, '');
+  const sig = Utilities.base64EncodeWebSafe(Utilities.computeRsaSha256Signature(header + '.' + claim, cred.private_key)).replace(/=+$/, '');
+  const r = UrlFetchApp.fetch('https://oauth2.googleapis.com/token', {
+    method: 'post', payload: { grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer', assertion: header + '.' + claim + '.' + sig }
+  });
+  const tok = JSON.parse(r.getContentText()).access_token;
+  cache.put('fcm_access', tok, 3000);
+  return tok;
+}
+
+/* ----------------------------------------------------------------------------------------
+ * PENDING ITEMS — who is each open item waiting on (used by dashboards and the 8 pm email)
+ * ------------------------------------------------------------------------------------- */
+function pendingAll() {
+  const P = [];
+  const add = function (type, rec, title, waiting, action, extra) {
+    if (!waiting || !waiting.length) return;
+    P.push(Object.assign({ type: type, id: rec.id, sub: rec.sub || '', title: title, waiting: waiting, action: action,
+      since: rec.updatedAt || rec.createdAt || '' }, extra || {}));
+  };
+  const appr = approverIds(), arch = byRole('architect'), vastu = byRole('vastu'), builders = byRole('builder'), own = owners();
+
+  DB.all('drawings').forEach(function (d) {
+    const t = d.title + ' · Rev ' + d.rev;
+    if (d.status === 'review') {
+      const w = [], done = [];
+      if (d.vastu === 'pending') w.push.apply(w, vastu); else done.push('Vastu');
+      if (d.owner === 'pending') w.push.apply(w, appr); else done.push('Owner');
+      add('drawing', d, t, w, 'Approve drawing', { done: done });
+    } else if (d.status === 'approved') add('drawing', d, t, arch, 'Push to builder');
+    else if (d.status === 'pushed' && d.builder === 'pending') add('drawing', d, t, builders, 'Accept or object', { since: d.pushedAt });
+    else if (d.status === 'objection') add('drawing', d, t, arch, 'Answer builder objection');
+    else if (d.status === 'rejected') add('drawing', d, t, arch, 'Revise drawing');
+  });
+  DB.all('extrawork').forEach(function (x) {
+    if (x.status !== 'pending') return;
+    if (x.arch === 'pending') add('extrawork', x, x.title, arch, 'Extra work: technical check');
+    else if (x.owner === 'pending') add('extrawork', x, x.title, appr, 'Extra work: final approval', { done: ['Architect'] });
+  });
+  DB.all('deliveries').forEach(function (d) {
+    if (!d.onList && d.decision === 'pending') {
+      const m = DB.find('materials', d.material);
+      add('delivery', d, (m ? m.name : 'Material') + ' · ' + d.make + ' (not on approved list)', own, 'Allow or reject material');
+    }
+  });
+  DB.all('issues').forEach(function (i) {
+    if (['open', 'working', 'reopened'].indexOf(i.status) >= 0) add('issue', i, i.title, [i.assignee], i.kind === 'objection' ? 'Reply to objection' : 'Fix issue');
+    else if (i.status === 'fixed') add('issue', i, i.title, [i.by], 'Check the fix');
+  });
+  DB.all('queries').forEach(function (q) {
+    if (q.status === 'open') add('query', q, q.title, [q.to], 'Answer query');
+    else if (q.status === 'answered') add('query', q, q.title, [q.by], 'Close query if satisfied', { since: q.answeredAt });
+  });
+  DB.all('suggestions').forEach(function (s) {
+    if (s.status === 'new' || s.status === 'discuss') add('suggestion', s, s.title, own, 'Decide on suggestion');
+  });
+  DB.all('changes').forEach(function (c) { if (c.status === 'pending') add('change', c, c.title, appr, 'Approve change'); });
+  DB.all('approvals').forEach(function (a) {
+    if (a.status !== 'pending') return;
+    const votes = a.votes || {};
+    const w = (a.required || []).filter(function (id) { return !votes[id]; });
+    const done = (a.required || []).filter(function (id) { return votes[id]; }).map(userName);
+    add('approval', a, a.title, w, a.kind === 'hold' ? 'Sign before casting' : a.kind === 'cover' ? 'Check before covering' : 'Approve', { done: done });
+  });
+  const hr = Number(Utilities.formatDate(new Date(), 'Asia/Kolkata', 'H'));
+  const rep = DB.all('reports').find(function (r) { return r.date === today(); });
+  if (builders.length) {
+    if (!rep || !rep.morningAt) add('report', { id: today(), createdAt: today() }, "Today's morning plan", builders, 'File morning plan');
+    else if (!rep.eveningAt && hr >= 17) add('report', { id: today(), createdAt: today() }, "Today's evening update", builders, 'File evening update');
+  }
+  return P;
+}
+
+/* ----------------------------------------------------------------------------------------
+ * BOOTSTRAP — everything the app needs, in one call
+ * ------------------------------------------------------------------------------------- */
+function bootstrap(me) {
+  const lim = function (arr, n) { return arr.slice(Math.max(0, arr.length - n)); };
+  const seeEmail = isOwner(me);
+  return {
+    me: me, version: VERSION, today: today(),
+    settings: DB.all('settings').reduce(function (o, s) { o[s.key] = s.value; return o; }, {}),
+    pushReady: !!prop('FCM_SERVICE_ACCOUNT'), assistantReady: !!prop('GEMINI_API_KEY'),
+    users: DB.all('users').map(function (u) {
+      return { id: u.id, name: u.name, role: u.role, title: u.title, phone: u.phone, homes: u.homes, active: u.active,
+        email: seeEmail || u.id === me.id ? u.email : '' };
+    }),
+    subprojects: DB.all('subprojects').slice().sort(function (a, b) { return Number(a.sort) - Number(b.sort); }),
+    subcons: DB.all('subcons'),
+    drawings: DB.all('drawings'), reports: lim(DB.all('reports'), 400), materials: DB.all('materials'),
+    deliveries: DB.all('deliveries'), usage: DB.all('usage'), issues: DB.all('issues'), queries: DB.all('queries'),
+    suggestions: DB.all('suggestions'), extrawork: DB.all('extrawork'), changes: DB.all('changes'),
+    approvals: DB.all('approvals'), comments: lim(DB.all('comments'), 1500), channels: DB.all('channels'),
+    messages: lim(DB.all('messages'), 600), documents: DB.all('documents'), progress: DB.all('progress'),
+    activity: lim(DB.all('activity'), 150),
+    notifications: lim(DB.all('notifications').filter(function (n) { return n.user === me.id; }), 80),
+    pending: pendingAll()
+  };
+}
+
+/* ----------------------------------------------------------------------------------------
+ * ACTIONS
+ * ------------------------------------------------------------------------------------- */
+const ACTIONS = {
+  bootstrap: function (me) { return { data: bootstrap(me) }; },
+
+  /* ---------- people & settings ---------- */
+  user_save: function (me, p) {
+    must(isOwner(me), 'Only owners can add or edit people.');
+    must(lc(p.email).indexOf('@') > 0, 'Enter a valid email.');
+    must(['owner', 'architect', 'builder', 'vastu', 'other'].indexOf(p.role) >= 0, 'Choose a role.');
+    const dup = DB.all('users').find(function (u) { return lc(u.email) === lc(p.email) && u.id !== p.id; });
+    must(!dup, 'This email is already added.');
+    const rec = { email: lc(p.email), name: clean(p.name, 80), role: p.role, title: clean(p.title, 80), phone: clean(p.phone, 30),
+      homes: p.homes || [], active: p.active !== false };
+    if (p.id) { must(!(p.id === me.id && rec.role !== 'owner'), 'You cannot remove your own owner role.'); DB.update('users', p.id, rec); log(me, 'updated ' + rec.name, 'user', p.id); }
+    else {
+      rec.id = uid(); rec.lang = 'en'; rec.createdAt = now(); DB.insert('users', rec); log(me, 'added ' + rec.name + ' (' + rec.role + ')', 'user', rec.id);
+      const app = prop('APP_URL');
+      try {
+        MailApp.sendEmail({ to: rec.email, name: 'Tathastu', subject: 'You are invited to Tathastu',
+          htmlBody: '<div style="font-family:sans-serif;font-size:16px">Namaste ' + esc(rec.name) + ',<br><br>' + esc(me.name) +
+            ' has added you to <b>Tathastu</b>, the project app for our new homes.<br><br>' +
+            (app ? 'Open <a href="' + app + '">' + app + '</a> on your phone and log in with this email.<br>On iPhone: open it in Safari, tap Share → Add to Home Screen.' : '') + '</div>' });
+      } catch (e) {}
+    }
+    return {};
+  },
+  me_save: function (me, p) {
+    DB.update('users', me.id, { lang: p.lang === 'hi' ? 'hi' : 'en', phone: p.phone != null ? clean(p.phone, 30) : me.phone });
+    return {};
+  },
+  settings_save: function (me, p) {
+    must(isOwner(me), 'Only owners can change settings.');
+    ['approvingOwner', 'projectName'].forEach(function (k) {
+      if (p[k] === undefined) return;
+      if (k === 'approvingOwner' && p[k]) { const u = DB.find('users', p[k]); must(u && u.role === 'owner', 'The approving owner must be an owner.'); }
+      if (DB.find('settings', k)) DB.update('settings', k, { value: clean(p[k], 200) }); else DB.insert('settings', { key: k, value: clean(p[k], 200) });
+    });
+    log(me, 'changed settings', 'settings', '');
+    return {};
+  },
+  subproject_save: function (me, p) {
+    must(isOwner(me) || me.role === 'builder', 'Not allowed.');
+    if (p.id) {
+      const patch = { stage: clean(p.stage, 80) };
+      if (p.name && isOwner(me)) patch.name = clean(p.name, 60);
+      DB.update('subprojects', p.id, patch);
+    }
+    else { must(isOwner(me), 'Only owners can add sub-projects.'); DB.insert('subprojects', { id: uid(), name: clean(p.name, 60), stage: 'Not started', sort: DB.all('subprojects').length + 1 }); }
+    return {};
+  },
+  subcon_save: function (me, p) {
+    roleCan(me, ['builder', 'owner']);
+    must(p.trade && p.name, 'Enter trade and name.');
+    const rec = { trade: clean(p.trade, 60), name: clean(p.name, 80), phone: clean(p.phone, 30), subs: p.subs || [] };
+    if (p.id) DB.update('subcons', p.id, rec);
+    else {
+      rec.id = uid(); rec.addedBy = me.id; rec.createdAt = now(); DB.insert('subcons', rec);
+      notify(owners(), 'Sub-contractor added', me.name + ' added ' + rec.trade + ' · ' + rec.name, 'contacts', me);
+    }
+    log(me, (p.id ? 'updated' : 'added') + ' sub-contractor ' + rec.trade + ' · ' + rec.name, 'subcon', p.id || rec.id);
+    return {};
+  },
+  push_register: function (me, p) {
+    must(p.token, 'No token');
+    if (!DB.find('tokens', p.token)) DB.insert('tokens', { token: p.token, user: me.id, createdAt: now() });
+    else DB.update('tokens', p.token, { user: me.id });
+    return { sync: false };
+  },
+  notif_read: function (me, p) {
+    DB.all('notifications').filter(function (n) { return n.user === me.id && !n.read && (p.all || (p.ids || []).indexOf(n.id) >= 0); })
+      .forEach(function (n) { DB.update('notifications', n.id, { read: true }); });
+    return {};
+  },
+
+  /* ---------- drawings ---------- */
+  drawing_upload: function (me, p) {
+    roleCan(me, ['architect']);
+    must(p.title && p.files && p.files.length, 'Add a title and the drawing file.');
+    let rev = 0, group = uid();
+    if (p.group) {
+      const revs = DB.all('drawings').filter(function (d) { return d.group === p.group; });
+      must(revs.length, 'Drawing not found');
+      group = p.group; rev = Math.max.apply(null, revs.map(function (d) { return Number(d.rev); })) + 1;
+      revs.forEach(function (d) {
+        if (['review', 'approved', 'rejected', 'objection', 'pushed'].indexOf(d.status) >= 0) DB.update('drawings', d.id, { status: 'replaced', updatedAt: now() });
+      });
+    }
+    const d = { id: uid(), group: group, sub: p.sub || '', title: clean(p.title, 120), rev: rev, files: saveFiles(p.files, p.sub, 'Drawings'),
+      note: clean(p.note, 1000), status: 'review', vastu: 'pending', owner: 'pending', builder: '', createdBy: me.id, createdAt: now(), updatedAt: now() };
+    DB.insert('drawings', d);
+    log(me, 'issued drawing ' + d.title + ' Rev ' + rev, 'drawing', d.id);
+    notify(byRole('vastu').concat(approverIds()), 'Drawing for approval', d.title + ' · Rev ' + rev + ' (' + subName(d.sub) + ')', 'drawing/' + d.id, me);
+    return { id: d.id };
+  },
+  drawing_vote: function (me, p) {
+    const d = DB.find('drawings', p.id); must(d && d.status === 'review', 'This drawing is not waiting for approval.');
+    must(p.decision === 'approved' || p.decision === 'rejected', 'Choose approve or reject.');
+    must(p.decision === 'approved' || clean(p.note).trim(), 'Write the reason for rejecting.');
+    const patch = { updatedAt: now() };
+    let acted = false;
+    if (me.role === 'vastu' && d.vastu === 'pending') { patch.vastu = p.decision; patch.vastuBy = me.id; patch.vastuAt = now(); patch.vastuNote = clean(p.note, 1000); acted = true; }
+    else if (isApprover(me) && d.owner === 'pending') { patch.owner = p.decision; patch.ownerBy = me.id; patch.ownerAt = now(); patch.ownerNote = clean(p.note, 1000); acted = true; }
+    must(acted, 'Your approval is not needed on this drawing.');
+    const m = Object.assign({}, d, patch);
+    if (m.vastu === 'rejected' || m.owner === 'rejected') patch.status = 'rejected';
+    else if (m.vastu === 'approved' && m.owner === 'approved') patch.status = 'approved';
+    DB.update('drawings', d.id, patch);
+    log(me, p.decision + ' drawing ' + d.title + ' Rev ' + d.rev, 'drawing', d.id);
+    if (patch.status === 'rejected') notify(byRole('architect').concat(owners()), 'Drawing rejected', d.title + ' Rev ' + d.rev + ' rejected by ' + me.name + ': ' + clean(p.note, 120), 'drawing/' + d.id, me);
+    else if (patch.status === 'approved') notify(byRole('architect').concat(owners()), 'Drawing approved', d.title + ' Rev ' + d.rev + ' approved by vastu & owner. Ready to push to builder.', 'drawing/' + d.id, me);
+    return {};
+  },
+  drawing_push: function (me, p) {
+    roleCan(me, ['architect']);
+    const d = DB.find('drawings', p.id); must(d && d.status === 'approved', 'Only drawings approved by vastu and owner can be pushed.');
+    DB.update('drawings', d.id, { status: 'pushed', builder: 'pending', pushedAt: now(), updatedAt: now() });
+    log(me, 'pushed ' + d.title + ' Rev ' + d.rev + ' to builder', 'drawing', d.id);
+    notify(byRole('builder'), 'New drawing to accept', d.title + ' · Rev ' + d.rev + '. Accept or raise objection.', 'drawing/' + d.id, me);
+    return {};
+  },
+  drawing_builder: function (me, p) {
+    roleCan(me, ['builder']);
+    const d = DB.find('drawings', p.id); must(d && d.status === 'pushed' && d.builder === 'pending', 'This drawing is not waiting for you.');
+    if (p.decision === 'accepted') {
+      DB.update('drawings', d.id, { status: 'gfc', builder: 'accepted', builderBy: me.id, builderAt: now(), builderNote: clean(p.note, 1000), updatedAt: now() });
+      DB.all('drawings').filter(function (x) { return x.group === d.group && x.id !== d.id && x.status === 'gfc'; })
+        .forEach(function (x) { DB.update('drawings', x.id, { status: 'superseded', updatedAt: now() }); });
+      log(me, 'accepted ' + d.title + ' Rev ' + d.rev + ' — good for construction', 'drawing', d.id);
+      notify(byRole('architect').concat(owners()), 'Drawing accepted by builder', d.title + ' Rev ' + d.rev + ' is now Good for construction.', 'drawing/' + d.id, me);
+    } else {
+      must(clean(p.note).trim(), 'Write the objection.');
+      DB.update('drawings', d.id, { status: 'objection', builder: 'objected', builderBy: me.id, builderAt: now(), builderNote: clean(p.note, 1000), updatedAt: now() });
+      if (p.photos && p.photos.length) DB.insert('comments', { id: uid(), refType: 'drawing', refId: d.id, text: 'Objection: ' + clean(p.note, 1000), photos: saveFiles(p.photos, d.sub, 'Drawings'), by: me.id, createdAt: now() });
+      log(me, 'objected to ' + d.title + ' Rev ' + d.rev, 'drawing', d.id);
+      notify(byRole('architect').concat(owners()), 'Builder objection on drawing', d.title + ' Rev ' + d.rev + ': ' + clean(p.note, 120), 'drawing/' + d.id, me);
+    }
+    return {};
+  },
+  drawing_clarify: function (me, p) {
+    roleCan(me, ['architect']);
+    const d = DB.find('drawings', p.id); must(d && d.status === 'objection', 'No open objection on this drawing.');
+    must(clean(p.note).trim(), 'Write your clarification.');
+    DB.insert('comments', { id: uid(), refType: 'drawing', refId: d.id, text: 'Clarification: ' + clean(p.note, 2000), photos: saveFiles(p.photos, d.sub, 'Drawings'), by: me.id, createdAt: now() });
+    DB.update('drawings', d.id, { status: 'pushed', builder: 'pending', updatedAt: now() });
+    log(me, 'clarified builder objection on ' + d.title, 'drawing', d.id);
+    notify(byRole('builder').concat(owners()), 'Architect clarified drawing', d.title + ' Rev ' + d.rev + ': please accept or object again.', 'drawing/' + d.id, me);
+    return {};
+  },
+
+  /* ---------- extra work ---------- */
+  extra_create: function (me, p) {
+    roleCan(me, ['builder', 'owner', 'architect']);
+    must(p.title && p.why, 'Describe the work and why it is needed.');
+    const x = { id: uid(), sub: p.sub || '', title: clean(p.title, 160), why: clean(p.why, 1000), days: clean(p.days, 20), material: clean(p.material, 300),
+      photos: saveFiles(p.photos, p.sub, 'Extra work'), arch: 'pending', owner: 'pending', status: 'pending', by: me.id, createdAt: now() };
+    DB.insert('extrawork', x);
+    log(me, 'flagged extra work: ' + x.title, 'extrawork', x.id);
+    notify(byRole('architect'), 'Extra work to check', x.title + ' (' + subName(x.sub) + ')', 'extrawork/' + x.id, me);
+    notify(owners(), 'Extra work flagged', x.title + ' — locked until architect and approving owner approve.', 'extrawork/' + x.id, me);
+    return { id: x.id };
+  },
+  extra_decide: function (me, p) {
+    const x = DB.find('extrawork', p.id); must(x && x.status === 'pending', 'Not waiting for a decision.');
+    must(p.decision === 'approved' || clean(p.note).trim(), 'Write the reason for rejecting.');
+    const patch = {};
+    if (me.role === 'architect' && x.arch === 'pending') {
+      Object.assign(patch, { arch: p.decision, archBy: me.id, archAt: now(), archNote: clean(p.note, 1000) });
+      if (p.decision === 'rejected') patch.status = 'rejected';
+      else notify(approverIds(), 'Extra work needs your final yes', x.title + ' — architect approved.', 'extrawork/' + x.id, me);
+    } else if (isApprover(me) && x.arch === 'approved' && x.owner === 'pending') {
+      Object.assign(patch, { owner: p.decision, ownerBy: me.id, ownerAt: now(), ownerNote: clean(p.note, 1000), status: p.decision });
+    } else throw new Error(x.arch === 'pending' ? 'Waiting for the architect first.' : 'Your decision is not needed here.');
+    DB.update('extrawork', x.id, patch);
+    log(me, p.decision + ' extra work: ' + x.title, 'extrawork', x.id);
+    if (patch.status) notify([x.by].concat(owners(), byRole('architect')), 'Extra work ' + patch.status, x.title + (patch.status === 'approved' ? ' — work may start.' : ' — do not start.'), 'extrawork/' + x.id, me);
+    return {};
+  },
+
+  /* ---------- materials ---------- */
+  material_save: function (me, p) {
+    must(isOwner(me), 'Only owners can edit the approved materials list.');
+    const rec = { name: clean(p.name, 60), unit: clean(p.unit, 20), makes: (p.makes || []).map(function (m) { return { make: clean(m.make, 60), grade: clean(m.grade, 60) }; }).filter(function (m) { return m.make; }),
+      needMake: !!p.needMake, needGrade: !!p.needGrade, needExpiry: !!p.needExpiry };
+    must(rec.name && rec.unit, 'Enter material name and unit.');
+    if (p.id) DB.update('materials', p.id, rec); else { rec.id = uid(); rec.sort = DB.all('materials').length + 1; DB.insert('materials', rec); }
+    log(me, 'updated approved list for ' + rec.name, 'material', p.id || rec.id);
+    notify(byRole('builder'), 'Approved materials updated', rec.name + ': ' + rec.makes.map(function (m) { return m.make + (m.grade ? ' ' + m.grade : ''); }).join(', '), 'materials', me);
+    return {};
+  },
+  delivery_create: function (me, p) {
+    roleCan(me, ['builder', 'owner']);
+    const m = DB.find('materials', p.material); must(m, 'Choose the material.');
+    must(Number(p.qty) > 0, 'Enter the quantity.');
+    must(!m.needMake || clean(p.make).trim(), 'Make is required for ' + m.name + '.');
+    must(!m.needGrade || clean(p.grade).trim(), 'Grade is required for ' + m.name + '.');
+    must(!m.needExpiry || /^\d{4}-\d{2}-\d{2}$/.test(p.expiry || ''), 'Expiry date is required for ' + m.name + '.');
+    must(p.mode === 'bulk' || p.sub, 'Choose the home / lawn, or mark it as bulk.');
+    const makes = m.makes || [];
+    const onList = !makes.length || makes.some(function (x) { return lc(x.make) === lc(p.make) && (!x.grade || !p.grade || lc(x.grade) === lc(p.grade)); });
+    const d = { id: uid(), date: p.date || today(), material: m.id, make: clean(p.make, 60), grade: clean(p.grade, 60), qty: String(Number(p.qty)), unit: m.unit,
+      mode: p.mode === 'bulk' ? 'bulk' : 'direct', sub: p.mode === 'bulk' ? '' : p.sub, supplier: clean(p.supplier, 100), expiry: p.expiry || '',
+      files: saveFiles(p.files, p.mode === 'bulk' ? '' : p.sub, 'Bills'), onList: onList, decision: onList ? '' : 'pending', by: me.id, createdAt: now() };
+    DB.insert('deliveries', d);
+    log(me, 'received ' + d.qty + ' ' + d.unit + ' ' + m.name + ' (' + d.make + ')', 'delivery', d.id);
+    if (!onList) notify(owners(), 'Material NOT on approved list', m.name + ': ' + d.make + ' ' + d.grade + ', ' + d.qty + ' ' + d.unit + '. Allow or reject.', 'delivery/' + d.id, me);
+    return { id: d.id, onList: onList };
+  },
+  delivery_decide: function (me, p) {
+    must(isOwner(me), 'Only owners can decide.');
+    const d = DB.find('deliveries', p.id); must(d && d.decision === 'pending', 'Nothing to decide.');
+    must(p.decision === 'allowed' || p.decision === 'rejected', 'Choose allow or reject.');
+    DB.update('deliveries', d.id, { decision: p.decision, decidedBy: me.id, decidedAt: now(), decisionNote: clean(p.note, 500) });
+    const m = DB.find('materials', d.material);
+    log(me, p.decision + ' off-list material ' + (m ? m.name : '') + ' ' + d.make, 'delivery', d.id);
+    notify(byRole('builder'), 'Material ' + (p.decision === 'allowed' ? 'allowed once' : 'REJECTED'), (m ? m.name : '') + ' · ' + d.make + (p.note ? ' — ' + p.note : ''), 'delivery/' + d.id, me);
+    return {};
+  },
+  usage_create: function (me, p) {
+    roleCan(me, ['builder', 'owner']);
+    must(DB.find('materials', p.material) && Number(p.qty) > 0, 'Choose material and quantity.');
+    DB.insert('usage', { id: uid(), date: p.date || today(), material: p.material, qty: String(Number(p.qty)), sub: p.sub || '', note: clean(p.note, 200), report: '', by: me.id, createdAt: now() });
+    return {};
+  },
+
+  /* ---------- daily report ---------- */
+  report_save: function (me, p) {
+    roleCan(me, ['builder', 'owner']);
+    const date = /^\d{4}-\d{2}-\d{2}$/.test(p.date || '') ? p.date : today();
+    let r = DB.all('reports').find(function (x) { return x.date === date; });
+    const patch = { updatedAt: now(), by: me.id };
+    if (p.part === 'morning') {
+      patch.workers = p.workers || {}; patch.tasks = (p.tasks || []).map(function (t) { return { sub: t.sub || '', text: clean(t.text, 200), status: t.status || '' }; }).filter(function (t) { return t.text; });
+      patch.subconsOnSite = p.subconsOnSite || []; patch.morningAt = (r && r.morningAt) || now();
+    } else {
+      if (p.workers) patch.workers = p.workers;
+      if (p.tasks) patch.tasks = p.tasks.map(function (t) { return { sub: t.sub || '', text: clean(t.text, 200), status: t.status || '' }; });
+      patch.achieved = clean(p.achieved, 2000); patch.pending = clean(p.pending, 2000); patch.attention = clean(p.attention, 2000);
+      patch.used = (p.used || []).filter(function (u) { return u.material && Number(u.qty) > 0; });
+      patch.eveningAt = now();
+    }
+    const newPhotos = saveFiles(p.photos, '', 'Daily photos/' + date);
+    if (r) { patch.photos = (r.photos || []).concat(newPhotos); r = DB.update('reports', r.id, patch); }
+    else { r = Object.assign({ id: uid(), date: date, workers: {}, tasks: [], photos: newPhotos, used: [], subconsOnSite: [] }, patch); DB.insert('reports', r); }
+    if (p.part === 'evening') {
+      DB.all('usage').filter(function (u) { return u.report === r.id; }).map(function (u) { return u.id; }).forEach(function (id) { DB.remove('usage', id); });
+      (r.used || []).forEach(function (u) { DB.insert('usage', { id: uid(), date: date, material: u.material, qty: String(Number(u.qty)), sub: u.sub || '', note: 'From daily report', report: r.id, by: me.id, createdAt: now() }); });
+      const w = Object.keys(r.workers || {}).reduce(function (s, k) { return s + (Number(r.workers[k]) || 0); }, 0);
+      notify(owners().concat(byRole('architect')), 'Evening site report', date + ': ' + w + ' workers. ' + (r.attention ? 'Attention: ' + clean(r.attention, 100) : ''), 'report/' + date, me);
+    }
+    log(me, 'filed ' + (p.part || 'evening') + ' report for ' + date, 'report', date);
+    return {};
+  },
+
+  /* ---------- issues & objections ---------- */
+  issue_create: function (me, p) {
+    must(p.title, 'Write what the issue is.');
+    const kind = p.kind === 'objection' ? 'objection' : 'defect';
+    if (kind === 'objection') must(me.role === 'architect' || isOwner(me), 'Only the architect raises objections.');
+    const assignee = p.assignee || byRole('builder')[0] || '';
+    const i = { id: uid(), kind: kind, sub: p.sub || '', title: clean(p.title, 160), body: clean(p.body, 2000), severity: p.severity || 'Medium',
+      location: clean(p.location, 120), photos: saveFiles(p.photos, p.sub, 'Issues'), assignee: assignee, subcon: p.subcon || '', status: 'open',
+      fixPhotos: [], by: me.id, createdAt: now(), updatedAt: now() };
+    DB.insert('issues', i);
+    log(me, 'raised ' + (kind === 'objection' ? 'objection' : 'issue') + ': ' + i.title, 'issue', i.id);
+    notify([assignee], kind === 'objection' ? 'Architect objection' : 'New issue for you', i.title + ' (' + subName(i.sub) + ', ' + i.severity + ')', 'issue/' + i.id, me);
+    notify(owners(), kind === 'objection' ? 'Architect objection raised' : 'Issue raised', i.title + ' · ' + subName(i.sub), 'issue/' + i.id, me);
+    return { id: i.id };
+  },
+  issue_status: function (me, p) {
+    const i = DB.find('issues', p.id); must(i, 'Not found');
+    const s = p.status, patch = { updatedAt: now() };
+    const checker = me.id === i.by || isOwner(me) || me.role === 'architect';
+    if (s === 'working') { must(me.id === i.assignee, 'Only the assigned person can update this.'); patch.status = 'working'; }
+    else if (s === 'fixed') {
+      must(me.id === i.assignee, 'Only the assigned person can mark it fixed.');
+      must((p.photos && p.photos.length) || clean(p.note).trim(), 'Add a photo or note of the fix.');
+      patch.status = 'fixed'; patch.fixNote = clean(p.note, 1000); patch.fixPhotos = (i.fixPhotos || []).concat(saveFiles(p.photos, i.sub, 'Issues'));
+      notify([i.by].concat(owners()), 'Issue marked fixed', i.title + ' — please check.', 'issue/' + i.id, me);
+    } else if (s === 'closed') {
+      must(checker, 'Only the person who raised it, the architect or an owner can close it.'); must(i.status === 'fixed' || isOwner(me), 'It must be marked fixed first.');
+      patch.status = 'closed'; patch.closedBy = me.id; patch.closedAt = now();
+      notify([i.assignee, i.by], 'Issue closed', i.title, 'issue/' + i.id, me);
+    } else if (s === 'reopened') {
+      must(checker, 'Not allowed.'); must(clean(p.note).trim(), 'Say what is still wrong.');
+      patch.status = 'reopened';
+      DB.insert('comments', { id: uid(), refType: 'issue', refId: i.id, text: 'Not fixed: ' + clean(p.note, 1000), photos: saveFiles(p.photos, i.sub, 'Issues'), by: me.id, createdAt: now() });
+      notify([i.assignee], 'Issue reopened — not fixed', i.title + ': ' + clean(p.note, 100), 'issue/' + i.id, me);
+    } else if (s === 'assign') {
+      must(isOwner(me) || me.role === 'architect' || me.role === 'builder', 'Not allowed.');
+      patch.assignee = p.assignee; patch.subcon = p.subcon || i.subcon;
+      notify([p.assignee], 'Issue assigned to you', i.title, 'issue/' + i.id, me);
+    } else throw new Error('Unknown status');
+    DB.update('issues', i.id, patch);
+    log(me, (s === 'assign' ? 'reassigned' : 'marked ' + s) + ': ' + i.title, 'issue', i.id);
+    return {};
+  },
+
+  /* ---------- queries ---------- */
+  query_create: function (me, p) {
+    must(p.to && p.title, 'Choose who it is for and write the question.');
+    must(DB.find('users', p.to), 'Person not found');
+    const q = { id: uid(), sub: p.sub || '', to: p.to, title: clean(p.title, 200), body: clean(p.body, 2000), photos: saveFiles(p.photos, p.sub, 'Queries'),
+      refType: p.refType || '', refId: p.refId || '', status: 'open', by: me.id, createdAt: now() };
+    DB.insert('queries', q);
+    log(me, 'asked ' + userName(p.to) + ': ' + q.title, 'query', q.id);
+    notify([p.to], 'Query from ' + me.name, q.title, 'query/' + q.id, me);
+    return { id: q.id };
+  },
+  query_answer: function (me, p) {
+    const q = DB.find('queries', p.id); must(q && q.to === me.id, 'This query is not addressed to you.');
+    must(clean(p.answer).trim(), 'Write your answer.');
+    DB.update('queries', q.id, { answer: clean(p.answer, 3000), answerPhotos: saveFiles(p.photos, q.sub, 'Queries'), status: 'answered', answeredAt: now() });
+    log(me, 'answered query: ' + q.title, 'query', q.id);
+    notify([q.by], me.name + ' answered your query', q.title, 'query/' + q.id, me);
+    return {};
+  },
+  query_close: function (me, p) {
+    const q = DB.find('queries', p.id); must(q && (q.by === me.id), 'Only the person who asked can close it.');
+    if (p.reopen) {
+      must(clean(p.note).trim(), 'Write what is still unclear.');
+      DB.insert('comments', { id: uid(), refType: 'query', refId: q.id, text: clean(p.note, 2000), photos: [], by: me.id, createdAt: now() });
+      DB.update('queries', q.id, { status: 'open' });
+      notify([q.to], 'Query follow-up', q.title + ': ' + clean(p.note, 100), 'query/' + q.id, me);
+    } else DB.update('queries', q.id, { status: 'closed', closedAt: now() });
+    return {};
+  },
+
+  /* ---------- suggestions & changes ---------- */
+  suggestion_create: function (me, p) {
+    must(p.title, 'Write the suggestion.');
+    const s = { id: uid(), sub: p.sub || '', title: clean(p.title, 200), body: clean(p.body, 2000), photos: saveFiles(p.photos, p.sub, 'Suggestions'), status: 'new', by: me.id, createdAt: now() };
+    DB.insert('suggestions', s);
+    log(me, 'suggested: ' + s.title, 'suggestion', s.id);
+    notify(owners(), 'Suggestion from ' + me.name, s.title, 'suggestion/' + s.id, me);
+    return { id: s.id };
+  },
+  suggestion_decide: function (me, p) {
+    must(isOwner(me), 'Only owners decide on suggestions.');
+    const s = DB.find('suggestions', p.id); must(s, 'Not found');
+    must(['accepted', 'rejected', 'discuss'].indexOf(p.status) >= 0, 'Choose a decision.');
+    DB.update('suggestions', s.id, { status: p.status, decidedBy: me.id, decidedAt: now(), decisionNote: clean(p.note, 1000) });
+    log(me, p.status + ' suggestion: ' + s.title, 'suggestion', s.id);
+    notify([s.by], 'Your suggestion: ' + p.status, s.title + (p.note ? ' — ' + p.note : ''), 'suggestion/' + s.id, me);
+    return {};
+  },
+  change_create: function (me, p) {
+    must(p.title, 'Describe the change.');
+    const c = { id: uid(), sub: p.sub || '', title: clean(p.title, 200), why: clean(p.why, 1000), askedBy: clean(p.askedBy, 80) || me.name,
+      days: clean(p.days, 20), status: 'pending', by: me.id, createdAt: now() };
+    DB.insert('changes', c);
+    log(me, 'requested change: ' + c.title, 'change', c.id);
+    notify(approverIds(), 'Change needs approval', c.title + ' (+' + (c.days || 0) + ' days)', 'change/' + c.id, me);
+    return { id: c.id };
+  },
+  change_decide: function (me, p) {
+    must(isApprover(me), 'Only the approving owner decides changes.');
+    const c = DB.find('changes', p.id); must(c && c.status === 'pending', 'Not pending.');
+    must(p.status === 'approved' || clean(p.note).trim(), 'Write the reason for rejecting.');
+    DB.update('changes', c.id, { status: p.status === 'approved' ? 'approved' : 'rejected', decidedBy: me.id, decidedAt: now(), decisionNote: clean(p.note, 1000) });
+    log(me, p.status + ' change: ' + c.title, 'change', c.id);
+    notify([c.by].concat(byRole('builder'), byRole('architect')), 'Change ' + p.status, c.title, 'change/' + c.id, me);
+    return {};
+  },
+
+  /* ---------- approvals (general, hold point before casting, check before covering) ---------- */
+  approval_create: function (me, p) {
+    const kind = ['general', 'hold', 'cover'].indexOf(p.kind) >= 0 ? p.kind : 'general';
+    must(p.title, 'Write what needs approval.');
+    if (kind === 'cover') must(p.files && p.files.length, 'Photos of pipes/conduits are required before covering.');
+    let req = (p.required || []).filter(function (id) { return DB.find('users', id); });
+    if (kind !== 'general') req = byRole('architect').concat(approverIds());
+    must(req.length, 'Choose who must approve.');
+    const a = { id: uid(), kind: kind, sub: p.sub || '', title: clean(p.title, 200), body: clean(p.body, 2000), files: saveFiles(p.files, p.sub, 'Approvals'),
+      required: req.filter(function (x, i, arr) { return arr.indexOf(x) === i; }), votes: {}, status: 'pending', by: me.id, createdAt: now() };
+    DB.insert('approvals', a);
+    log(me, 'asked approval: ' + a.title, 'approval', a.id);
+    notify(a.required, kind === 'hold' ? 'Sign-off needed before casting' : kind === 'cover' ? 'Check before covering' : 'Approval needed', a.title + ' (' + subName(a.sub) + ')', 'approval/' + a.id, me);
+    return { id: a.id };
+  },
+  approval_vote: function (me, p) {
+    const a = DB.find('approvals', p.id); must(a && a.status === 'pending', 'Not pending.');
+    must((a.required || []).indexOf(me.id) >= 0, 'Your approval is not needed here.');
+    must(!(a.votes || {})[me.id], 'You have already decided.');
+    must(p.decision === 'approved' || clean(p.note).trim(), 'Write the reason for rejecting.');
+    const votes = Object.assign({}, a.votes || {}); votes[me.id] = { v: p.decision === 'approved' ? 'approved' : 'rejected', note: clean(p.note, 1000), at: now() };
+    let status = 'pending';
+    if (p.decision !== 'approved') status = 'rejected';
+    else if (a.required.every(function (id) { return votes[id] && votes[id].v === 'approved'; })) status = 'approved';
+    DB.update('approvals', a.id, { votes: votes, status: status });
+    log(me, p.decision + ': ' + a.title, 'approval', a.id);
+    if (status !== 'pending') notify([a.by].concat(owners(), byRole('builder')), (a.kind === 'hold' ? 'Casting ' : '') + status.toUpperCase(), a.title, 'approval/' + a.id, me);
+    return {};
+  },
+
+  /* ---------- comments, messages, documents, progress ---------- */
+  comment_add: function (me, p) {
+    must(clean(p.text).trim() || (p.photos && p.photos.length), 'Write something.');
+    const tables = { drawing: 'drawings', issue: 'issues', query: 'queries', suggestion: 'suggestions', extrawork: 'extrawork', change: 'changes', approval: 'approvals', delivery: 'deliveries', report: 'reports' };
+    const t = tables[p.refType]; must(t, 'Bad reference');
+    const rec = t === 'reports' ? DB.all('reports').find(function (r) { return r.date === p.refId || r.id === p.refId; }) : DB.find(t, p.refId);
+    must(rec, 'Not found');
+    DB.insert('comments', { id: uid(), refType: p.refType, refId: p.refId, text: clean(p.text, 2000), photos: saveFiles(p.photos, rec.sub, 'Comments'), by: me.id, createdAt: now() });
+    const people = [rec.by, rec.createdBy, rec.to, rec.assignee].concat(
+      DB.all('comments').filter(function (c) { return c.refType === p.refType && c.refId === p.refId; }).map(function (c) { return c.by; }));
+    notify(people, me.name + ' commented', (rec.title || rec.date || '') + ': ' + clean(p.text, 100), p.refType + '/' + p.refId, me);
+    return {};
+  },
+  channel_create: function (me, p) {
+    must(isOwner(me), 'Only owners create conversations.');
+    must(p.name, 'Name the conversation.');
+    DB.insert('channels', { id: uid(), name: clean(p.name, 60), members: p.members || [], by: me.id, createdAt: now() });
+    return {};
+  },
+  message_send: function (me, p) {
+    const ch = DB.find('channels', p.channel); must(ch, 'Conversation not found');
+    must((ch.members || []).length === 0 || ch.members.indexOf(me.id) >= 0 || isOwner(me), 'You are not in this conversation.');
+    must(clean(p.text).trim() || (p.photos && p.photos.length), 'Write a message.');
+    const m = { id: uid(), channel: ch.id, text: clean(p.text, 3000), photos: saveFiles(p.photos, '', 'Messages'), by: me.id, createdAt: now() };
+    DB.insert('messages', m);
+    const to = (ch.members || []).length ? ch.members.concat(owners()) : users().map(function (u) { return u.id; });
+    notify(to, me.name + ' · ' + ch.name, m.text || 'Photo', 'chat/' + ch.id, me);
+    return {};
+  },
+  doc_upload: function (me, p) {
+    roleCan(me, ['owner', 'architect']);
+    must(p.title && p.files && p.files.length, 'Add a title and file.');
+    DB.insert('documents', { id: uid(), sub: p.sub || '', title: clean(p.title, 160), category: clean(p.category, 60), files: saveFiles(p.files, p.sub, 'Documents'), by: me.id, createdAt: now() });
+    log(me, 'uploaded document ' + p.title, 'document', '');
+    return {};
+  },
+  progress_save: function (me, p) {
+    DB.insert('progress', { id: uid(), from: p.from, to: p.to, subs: p.subs || [], summary: clean(p.summary, 6000), by: me.id, createdAt: now() });
+    return {};
+  },
+
+  /* ---------- assistant (Google Gemini) ---------- */
+  assistant_ask: function (me, p) { return assistantAsk(me, p); },
+  assistant_summary: function (me, p) { return assistantSummary(me, p); }
+};
+
+/* ----------------------------------------------------------------------------------------
+ * ASSISTANT
+ * ------------------------------------------------------------------------------------- */
+function gemini(system, contents, json) {
+  const key = prop('GEMINI_API_KEY');
+  must(key, 'The assistant is not switched on yet. Add GEMINI_API_KEY in Project Settings → Script properties.');
+  const model = prop('GEMINI_MODEL') || 'gemini-flash-latest';
+  const r = UrlFetchApp.fetch('https://generativelanguage.googleapis.com/v1beta/models/' + model + ':generateContent', {
+    method: 'post', contentType: 'application/json', muteHttpExceptions: true, headers: { 'x-goog-api-key': key },
+    payload: JSON.stringify({
+      system_instruction: { parts: [{ text: system }] }, contents: contents,
+      generationConfig: Object.assign({ temperature: 0.3 }, json ? { responseMimeType: 'application/json' } : {})
+    })
+  });
+  const body = JSON.parse(r.getContentText() || '{}');
+  if (r.getResponseCode() !== 200) throw new Error('Assistant error: ' + (body.error && body.error.message || r.getResponseCode()));
+  const parts = (((body.candidates || [])[0] || {}).content || {}).parts || [];
+  return parts.map(function (x) { return x.text || ''; }).join('');
+}
+
+function projectContext(me) {
+  const D = bootstrap(me);
+  const nm = function (id) { const u = D.users.find(function (x) { return x.id === id; }); return u ? u.name + ' (' + u.role + ')' : ''; };
+  const sn = function (id) { const s = D.subprojects.find(function (x) { return x.id === id; }); return s ? s.name : 'Whole project'; };
+  const mat = function (id) { const m = D.materials.find(function (x) { return x.id === id; }); return m ? m.name : ''; };
+  const stock = D.materials.map(function (m) {
+    const inn = D.deliveries.filter(function (d) { return d.material === m.id && d.decision !== 'rejected'; }).reduce(function (s, d) { return s + Number(d.qty || 0); }, 0);
+    const used = D.usage.filter(function (u) { return u.material === m.id; }).reduce(function (s, u) { return s + Number(u.qty || 0); }, 0);
+    return inn || used ? m.name + ': received ' + inn + ', used ' + used + ', left ' + (inn - used) + ' ' + m.unit : '';
+  }).filter(String);
+  const since = new Date(Date.now() - 21 * 864e5).toISOString().slice(0, 10);
+  return {
+    today: D.today, you: me.name + ' (' + me.role + ')', approvingOwner: nm(D.settings.approvingOwner) || 'not chosen yet (any owner)',
+    subProjects: D.subprojects.map(function (s) { return s.name + ' — stage: ' + s.stage; }),
+    people: D.users.filter(function (u) { return u.active; }).map(function (u) { return { id: u.id, name: u.name, role: u.role, title: u.title }; }),
+    subcontractors: D.subcons.map(function (s) { return s.trade + ' · ' + s.name; }),
+    pending: D.pending.map(function (x) { return { what: x.type + ': ' + x.title, sub: sn(x.sub), action: x.action, waitingOn: x.waiting.map(nm), since: String(x.since).slice(0, 10) }; }),
+    drawings: D.drawings.filter(function (d) { return d.status !== 'replaced'; }).map(function (d) { return d.title + ' Rev ' + d.rev + ' [' + sn(d.sub) + '] status=' + d.status; }),
+    openIssues: D.issues.filter(function (i) { return i.status !== 'closed'; }).map(function (i) { return i.kind + ': ' + i.title + ' [' + sn(i.sub) + '] ' + i.severity + ', ' + i.status + ', assigned ' + nm(i.assignee); }),
+    extraWork: D.extrawork.map(function (x) { return x.title + ' [' + sn(x.sub) + '] status=' + x.status + ' architect=' + x.arch + ' owner=' + x.owner; }),
+    stock: stock,
+    expiringSoon: D.deliveries.filter(function (d) { return d.expiry && d.expiry <= new Date(Date.now() + 20 * 864e5).toISOString().slice(0, 10); })
+      .map(function (d) { return mat(d.material) + ' ' + d.make + ' ' + d.qty + ' ' + d.unit + ' expires ' + d.expiry; }),
+    recentReports: D.reports.filter(function (r) { return r.date >= since; }).map(function (r) {
+      return { date: r.date, workers: r.workers, tasks: (r.tasks || []).map(function (t) { return sn(t.sub) + ': ' + t.text + ' (' + (t.status || 'planned') + ')'; }),
+        achieved: r.achieved, pending: r.pending, attention: r.attention };
+    }),
+    recentDeliveries: D.deliveries.filter(function (d) { return d.date >= since; }).map(function (d) { return d.date + ' ' + mat(d.material) + ' ' + d.make + ' ' + d.qty + ' ' + d.unit; }),
+    openQueries: D.queries.filter(function (q) { return q.status !== 'closed'; }).map(function (q) { return q.title + ' — to ' + nm(q.to) + ', ' + q.status; }),
+    recentMessages: D.messages.slice(-25).map(function (m) { return nm(m.by) + ': ' + m.text; })
+  };
+}
+
+function assistantAsk(me, p) {
+  const ctx = projectContext(me);
+  const system = [
+    'You are the Tathastu Assistant for a family construction project in India: three brothers building three homes and a common lawn.',
+    'Answer in the language the user writes in (Hindi or English; Hinglish is fine). Be brief and practical, like a site manager.',
+    'Use ONLY the project data below. If something is not in the data, say you do not see it in Tathastu. Never invent numbers.',
+    'You may help draft WhatsApp messages and summaries.',
+    'If the user asks to report/raise/create something, propose it as an action for them to confirm. Allowed action types:',
+    'issue {sub, title, body, severity(Low|Medium|High), location}; query {to(person id), sub, title, body}; suggestion {sub, title, body};',
+    'extrawork {sub, title, why, days, material}; change {sub, title, why, days}. sub must be a sub-project NAME from the data or "" for whole project.',
+    'Reply as JSON: {"reply": "text for the user", "action": null or {"type": "...", "fields": {...}}}.',
+    'PROJECT DATA (JSON):', JSON.stringify(ctx)
+  ].join('\n');
+  const contents = (p.messages || []).slice(-12).map(function (m) { return { role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: clean(m.text, 3000) }] }; });
+  must(contents.length, 'Ask something.');
+  const txt = gemini(system, contents, true);
+  let res; try { res = JSON.parse(txt); } catch (e) { res = { reply: txt, action: null }; }
+  if (res.action && res.action.fields && res.action.fields.sub !== undefined) {
+    const s = DB.all('subprojects').find(function (x) { return lc(x.name) === lc(res.action.fields.sub); });
+    res.action.fields.sub = s ? s.id : '';
+  }
+  return { reply: String(res.reply || ''), action: res.action || null };
+}
+
+function assistantSummary(me, p) {
+  const system = 'You write short progress reports for a family home-construction project in India. Write 5-9 plain sentences for the owners: ' +
+    'what got done, workforce, materials, drawings and approvals, problems and what needs attention next. No headings, no bullet symbols, no invented facts. ' +
+    (p.lang === 'hi' ? 'Write in simple Hindi.' : 'Write in simple English.');
+  const txt = gemini(system, [{ role: 'user', parts: [{ text: 'Facts for ' + p.from + ' to ' + p.to + ':\n' + clean(JSON.stringify(p.facts || {}), 30000) }] }], false);
+  return { summary: txt.trim() };
+}
+
+/* ----------------------------------------------------------------------------------------
+ * 8 PM EMAIL — each person gets the list of things waiting on them
+ * ------------------------------------------------------------------------------------- */
+function dailyDigest() {
+  DB.reset();
+  const P = pendingAll(), app = prop('APP_URL');
+  users().forEach(function (u) {
+    const mine = P.filter(function (x) { return x.waiting.indexOf(u.id) >= 0; });
+    if (!mine.length) return;
+    const rows = mine.map(function (x) {
+      return '<tr><td style="padding:6px 8px;border-bottom:1px solid #eee"><b>' + esc(x.action) + '</b><br>' + esc(x.title) + ' · ' + esc(subName(x.sub)) +
+        '</td><td style="padding:6px 8px;border-bottom:1px solid #eee;color:#888;white-space:nowrap">' + esc(String(x.since).slice(0, 10)) + '</td></tr>';
+    }).join('');
+    try {
+      MailApp.sendEmail({ to: u.email, name: 'Tathastu', subject: 'Tathastu: ' + mine.length + ' thing' + (mine.length > 1 ? 's' : '') + ' waiting on you',
+        htmlBody: '<div style="font-family:sans-serif;font-size:15px">Namaste ' + esc(u.name) + ',<br><br>These are waiting on you:<table style="border-collapse:collapse;margin:10px 0">' +
+          rows + '</table>' + (app ? '<a href="' + app + '">Open Tathastu</a>' : '') + '</div>' });
+    } catch (e) { console.log('digest mail failed for ' + u.email + ': ' + e); }
+  });
+}
+
+function esc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; });
+}

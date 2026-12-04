@@ -1,0 +1,1252 @@
+/* TATHASTU — phone app (works in any browser; installs to the home screen) */
+(function () {
+'use strict';
+
+const CFG = self.TATHASTU_CONFIG || {};
+const $ = (s, r) => (r || document).querySelector(s);
+const $$ = (s, r) => Array.from((r || document).querySelectorAll(s));
+const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const store = {
+  get(k, d) { try { const v = localStorage.getItem('tt_' + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
+  set(k, v) { try { localStorage.setItem('tt_' + k, JSON.stringify(v)); } catch (e) {} },
+  del(k) { try { localStorage.removeItem('tt_' + k); } catch (e) {} }
+};
+
+/* ------------------------------------------------------------------ state */
+const S = {
+  token: store.get('token', ''), data: store.get('data', null), lang: store.get('lang', 'en'),
+  sub: store.get('sub', 'all'), busy: 0, lastSync: 0
+};
+const T = s => (S.lang === 'hi' && self.TT_HI && self.TT_HI[s]) || s;
+const D = () => S.data || {};
+const me = () => D().me || {};
+const isOwner = () => me().role === 'owner';
+const isRole = r => me().role === r;
+const approver = () => (D().settings || {}).approvingOwner || '';
+const isApprover = () => approver() ? approver() === me().id : isOwner();
+const U = id => (D().users || []).find(u => u.id === id) || { name: '—', role: '' };
+const SP = id => { const s = (D().subprojects || []).find(x => x.id === id); return s ? s.name : T('Whole project'); };
+const MAT = id => (D().materials || []).find(m => m.id === id) || { name: '—', unit: '' };
+const ROLE = { owner: 'Owner', architect: 'Architect', builder: 'Builder', vastu: 'Vastu consultant', other: 'Other' };
+const inSub = rec => S.sub === 'all' || !rec.sub || rec.sub === S.sub;
+
+/* ------------------------------------------------------------------ dates */
+const pad = n => String(n).padStart(2, '0');
+const localDate = (d = new Date()) => d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+function fdate(s) {
+  if (!s) return '';
+  const d = /^\d{4}-\d{2}-\d{2}$/.test(s) ? new Date(s + 'T00:00:00') : new Date(s);
+  if (isNaN(d)) return s;
+  return d.getDate() + ' ' + MON[d.getMonth()] + (d.getFullYear() !== new Date().getFullYear() ? ' ' + d.getFullYear() : '');
+}
+function ftime(s) { const d = new Date(s); return isNaN(d) ? '' : fdate(s) + ', ' + d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }); }
+function ago(s) {
+  if (!s) return '';
+  const d = /^\d{4}-\d{2}-\d{2}$/.test(s) ? new Date(s + 'T00:00:00') : new Date(s);
+  const m = Math.round((Date.now() - d) / 60000);
+  if (m < 1) return T('just now');
+  if (m < 60) return m + ' ' + T('min ago');
+  const h = Math.round(m / 60); if (h < 24) return h + ' ' + T('h ago');
+  const dd = Math.round(h / 24); return dd + ' ' + (dd === 1 ? T('day') : T('days'));
+}
+const daysSince = s => s ? (Date.now() - new Date(/^\d{4}-\d{2}-\d{2}$/.test(s) ? s + 'T00:00:00' : s)) / 864e5 : 0;
+const daysTo = s => (new Date(s + 'T00:00:00') - new Date(localDate() + 'T00:00:00')) / 864e5;
+
+/* ------------------------------------------------------------------ ui helpers */
+function toast(msg, ms) {
+  const el = $('#toast'); el.textContent = msg; el.classList.add('show');
+  clearTimeout(toast._t); toast._t = setTimeout(() => el.classList.remove('show'), ms || 2600);
+}
+function busy(on) {
+  S.busy += on ? 1 : -1;
+  let el = $('#busy');
+  if (S.busy > 0 && !el) { el = document.createElement('div'); el.id = 'busy'; el.className = 'busy'; el.innerHTML = '<div class="spinner" role="progressbar" aria-label="Saving"></div>'; document.body.appendChild(el); }
+  if (S.busy <= 0 && el) { el.remove(); S.busy = 0; }
+}
+const tag = (txt, tone) => `<span class="tag t-${tone || 'gray'}">${esc(T(txt))}</span>`;
+const icon = {
+  home: '<path d="M3 11 12 4l9 7v9H3z"/>', report: '<rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/>',
+  box: '<path d="M3 7l9-4 9 4-9 4zM3 7v10l9 4 9-4V7"/>', chat: '<path d="M4 5h16v11H9l-5 4z"/>', menu: '<path d="M4 6h16M4 12h16M4 18h16"/>',
+  bell: '<path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4zM10 20a2 2 0 0 0 4 0"/>', mic: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>',
+  draw: '<path d="M4 4h16v16H4zM4 10h16M10 10v10"/>', check: '<path d="M5 12l4 4 10-10"/>', warn: '<path d="M12 3l9 17H3zM12 10v4M12 17v.5"/>',
+  q: '<circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 1 1 3 2.5c-.5.2-.5.8-.5 1.5M12 16.5v.5"/>', bulb: '<path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-3 11v2h6v-2a6 6 0 0 0-3-11z"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>', swap: '<path d="M4 7h11l-3-3M20 17H9l3 3"/>', list: '<path d="M4 6h16v12H4zM4 9h16"/>',
+  people: '<circle cx="9" cy="8" r="3.5"/><path d="M3 20c0-3.5 2.7-6 6-6s6 2.5 6 6M16 4.5a3.5 3.5 0 0 1 0 7M18 14c2 .7 3 2.8 3 6"/>',
+  doc: '<path d="M6 3h9l4 4v14H6z"/>', chart: '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>', gear: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M5 19l2-2M17 7l2-2"/>',
+  spark: '<path d="M12 3l2 6 6 2-6 2-2 6-2-6-6-2 6-2z"/>', send: '<path d="M4 12l16-8-6 16-2-7z"/>', cam: '<path d="M4 7h4l2-3h4l2 3h4v12H4z"/><circle cx="12" cy="13" r="3.5"/>',
+  shield: '<path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/>'
+};
+const ic = (n, s, c) => `<svg width="${s || 22}" height="${s || 22}" viewBox="0 0 24 24" fill="none" stroke="${c || 'currentColor'}" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icon[n] || ''}</svg>`;
+const logo = s => `<svg width="${s}" height="${s}" viewBox="0 0 30 30" aria-hidden="true"><path d="M4 15 L15 5 L26 15 V26 H4 Z" fill="none" stroke="#F2B233" stroke-width="2.5" stroke-linejoin="round"/><rect x="12" y="17" width="6" height="9" fill="#F2B233"/></svg>`;
+const driveThumb = (id, w) => `https://drive.google.com/thumbnail?id=${encodeURIComponent(id)}&sz=w${w || 600}`;
+const driveView = id => `https://drive.google.com/file/d/${encodeURIComponent(id)}/view`;
+function thumbs(files) {
+  if (!files || !files.length) return '';
+  return `<div class="thumbs">${files.map(f => `<a href="${driveView(f.id)}" target="_blank" rel="noopener" title="${esc(f.name)}">${
+    /image|pdf/.test(f.type || '') || !f.type ? `<img loading="lazy" src="${driveThumb(f.id, 300)}" alt="${esc(f.name)}" onerror="this.replaceWith(document.createTextNode('${esc(T('Open file'))}'))">` : esc(f.name)}</a>`).join('')}</div>`;
+}
+
+/* ------------------------------------------------------------------ server calls */
+async function api(action, payload, opts) {
+  opts = opts || {};
+  if (!CFG.API_URL || /PASTE_/.test(CFG.API_URL)) throw new Error(T('The app is not connected yet. Put the Apps Script address in config.js.'));
+  if (!opts.quiet) busy(true);
+  try {
+    const res = await fetch(CFG.API_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({ action, token: S.token, payload: payload || {} }) });
+    const j = await res.json();
+    if (!j.ok) {
+      if (j.error === 'LOGIN') { logout(true); throw new Error(T('Please log in again.')); }
+      throw new Error(j.error || 'Error');
+    }
+    if (j.data) setData(j.data);
+    return j;
+  } catch (e) {
+    if (e instanceof TypeError) throw new Error(T('No internet connection. Please try again.'));
+    throw e;
+  } finally { if (!opts.quiet) busy(false); }
+}
+function setData(d) {
+  S.data = d; S.lastSync = Date.now(); store.set('data', d);
+  if (d.me && d.me.lang && !store.get('langSet', false)) S.lang = d.me.lang;
+  updateBadge();
+}
+async function refresh(quiet) {
+  if (!S.token) return;
+  try { await api('bootstrap', {}, { quiet: true }); render(); }
+  catch (e) { if (!quiet) toast(e.message); }
+}
+async function act(action, payload, okMsg) {
+  try { const r = await api(action, payload); if (okMsg) toast(T(okMsg)); render(); return r; }
+  catch (e) { toast(e.message, 4000); throw e; }
+}
+function logout(silent) {
+  S.token = ''; S.data = null; store.del('token'); store.del('data');
+  if (!silent) toast(T('Logged out'));
+  location.hash = ''; render();
+}
+
+/* ------------------------------------------------------------------ pending & counts */
+function myPending() { return (D().pending || []).filter(p => p.waiting.includes(me().id)); }
+function unreadNotifs() { return (D().notifications || []).filter(n => !n.read).length; }
+function chatUnread() {
+  const seen = store.get('seen', {});
+  return (D().channels || []).reduce((s, c) => s + (D().messages || []).filter(m => m.channel === c.id && m.by !== me().id && m.createdAt > (seen[c.id] || '')).length, 0);
+}
+function updateBadge() {
+  const n = myPending().length;
+  try { if (navigator.setAppBadge) n ? navigator.setAppBadge(n) : navigator.clearAppBadge(); } catch (e) {}
+}
+const PTYPE = {
+  drawing: ['Drawing', 'blue'], extrawork: ['Extra work', 'orange'], delivery: ['Material', 'red'], issue: ['Issue', 'red'],
+  query: ['Query', 'blue'], suggestion: ['Suggestion', 'purple'], change: ['Change', 'amber'], approval: ['Approval', 'green'], report: ['Daily report', 'gray']
+};
+function pendingRow(p, showWho) {
+  const [lbl, tone] = PTYPE[p.type] || ['Item', 'gray'];
+  const age = daysSince(p.since);
+  const ageTone = age >= 4 ? 't-red' : age >= 2 ? 't-amber' : 't-gray';
+  const link = p.type === 'report' ? '#report/' + p.id : '#' + p.type + '/' + p.id;
+  const who = showWho ? p.waiting.map(id => U(id).name).join(', ') : '';
+  return `<a class="row" href="${link}"><span class="bar b-${tone}"></span><span class="grow">
+    <span class="s" style="font-weight:600;color:var(--ink2)">${esc(T(lbl)).toUpperCase()} · ${esc(T(p.action))}</span>
+    <span class="t" style="display:block">${esc(p.title)}</span>
+    <span class="s">${esc(SP(p.sub))}${p.done && p.done.length ? ' · ' + esc(p.done.join(', ')) + ' ✓' : ''}${who ? ' · ' + T('waiting on') + ' <b>' + esc(who) + '</b>' : ''}</span>
+  </span><span class="tag ${ageTone}">${esc(ago(p.since))}</span></a>`;
+}
+
+/* ------------------------------------------------------------------ stock */
+function stockFor(mid) {
+  const dels = (D().deliveries || []).filter(d => d.material === mid && d.decision !== 'rejected');
+  const use = (D().usage || []).filter(u => u.material === mid);
+  const inn = dels.reduce((s, d) => s + Number(d.qty || 0), 0), used = use.reduce((s, u) => s + Number(u.qty || 0), 0);
+  const bySub = {}; use.forEach(u => { bySub[u.sub || ''] = (bySub[u.sub || ''] || 0) + Number(u.qty || 0); });
+  // FIFO by expiry (or date) to know which batches are left
+  let left = used; const batches = dels.slice().sort((a, b) => (a.expiry || a.date).localeCompare(b.expiry || b.date)).map(d => {
+    const q = Number(d.qty || 0), take = Math.min(q, left); left -= take; return Object.assign({}, d, { remaining: q - take });
+  });
+  return { inn, used, left: inn - used, bySub, batches };
+}
+function expiryAlerts() {
+  const out = [];
+  (D().materials || []).filter(m => m.needExpiry).forEach(m => stockFor(m.id).batches.forEach(b => {
+    if (b.expiry && b.remaining > 0 && daysTo(b.expiry) <= 15) out.push({ m, b, days: daysTo(b.expiry) });
+  }));
+  return out;
+}
+
+/* ------------------------------------------------------------------ files */
+function compressImage(file, maxW) {
+  return new Promise((resolve, reject) => {
+    const img = new Image(), url = URL.createObjectURL(file);
+    img.onload = () => {
+      const scale = Math.min(1, (maxW || 1600) / Math.max(img.width, img.height));
+      const c = document.createElement('canvas'); c.width = Math.round(img.width * scale); c.height = Math.round(img.height * scale);
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(url);
+      const data = c.toDataURL('image/jpeg', 0.72);
+      resolve({ name: (file.name || 'photo').replace(/\.[^.]+$/, '') + '.jpg', type: 'image/jpeg', data: data.split(',')[1], preview: data });
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error(T('Could not read this photo.'))); };
+    img.src = url;
+  });
+}
+function readFile(file) {
+  return new Promise((resolve, reject) => {
+    if (file.size > 15 * 1024 * 1024) return reject(new Error(T('File is larger than 15 MB.')));
+    const r = new FileReader();
+    r.onload = () => resolve({ name: file.name, type: file.type || 'application/octet-stream', data: String(r.result).split(',')[1], preview: '' });
+    r.onerror = () => reject(new Error(T('Could not read this file.')));
+    r.readAsDataURL(file);
+  });
+}
+
+/* ------------------------------------------------------------------ speech (mic) */
+const SR = self.SpeechRecognition || self.webkitSpeechRecognition;
+function micButton(target) {
+  if (!SR) return '';
+  return `<button type="button" class="mic" data-mic="${esc(target)}" aria-label="${esc(T('Speak instead of typing'))}">${ic('mic', 20)}</button>`;
+}
+function bindMics(root) {
+  $$('[data-mic]', root).forEach(b => b.addEventListener('click', () => {
+    const el = $('#' + b.dataset.mic, root) || $('#' + b.dataset.mic);
+    if (!el) return;
+    if (b._rec) { b._rec.stop(); return; }
+    const rec = new SR(); rec.lang = S.lang === 'hi' ? 'hi-IN' : 'en-IN'; rec.interimResults = false;
+    rec.onresult = e => { const txt = Array.from(e.results).map(r => r[0].transcript).join(' '); el.value = (el.value ? el.value + ' ' : '') + txt; el.dispatchEvent(new Event('input')); };
+    rec.onend = () => { b.classList.remove('on'); b._rec = null; };
+    rec.onerror = () => { b.classList.remove('on'); b._rec = null; toast(T('Could not hear. Use the keyboard mic instead.')); };
+    b._rec = rec; b.classList.add('on'); rec.start();
+  }));
+}
+
+/* ------------------------------------------------------------------ form sheet */
+/* fields: {k,label,type,options:[[v,l]],req,help,placeholder,min,step,show:(vals)=>bool} */
+function openForm(cfg) {
+  const vals = Object.assign({}, cfg.values || {});
+  const files = {};
+  const root = $('#sheet-root');
+  const fieldHtml = f => {
+    const id = 'f_' + f.k, v = vals[f.k] == null ? '' : vals[f.k];
+    const lab = `<label class="f" for="${id}">${esc(T(f.label))}${f.req ? ' <span class="req">*</span>' : ''}</label>`;
+    let inp = '';
+    if (f.type === 'textarea') inp = `<div class="with-mic"><textarea class="in" id="${id}" placeholder="${esc(T(f.placeholder || ''))}">${esc(v)}</textarea>${micButton(id)}</div>`;
+    else if (f.type === 'select') inp = `<select class="in" id="${id}">${(f.options || []).map(o => `<option value="${esc(o[0])}"${String(o[0]) === String(v) ? ' selected' : ''}>${esc(T(o[1]))}</option>`).join('')}</select>`;
+    else if (f.type === 'seg') inp = `<div class="seg" id="${id}" role="radiogroup">${(f.options || []).map(o => `<button type="button" role="radio" aria-checked="${String(o[0]) === String(v)}" class="${String(o[0]) === String(v) ? 'on' : ''}" data-v="${esc(o[0])}">${esc(T(o[1]))}</button>`).join('')}</div>`;
+    else if (f.type === 'multi') inp = `<div class="seg" id="${id}">${(f.options || []).map(o => `<button type="button" aria-pressed="${(v || []).includes(o[0])}" class="${(v || []).includes(o[0]) ? 'on' : ''}" data-v="${esc(o[0])}">${esc(T(o[1]))}</button>`).join('')}</div>`;
+    else if (f.type === 'photos' || f.type === 'files') inp = `<div class="filepick" id="${id}"><button type="button" class="add" aria-label="${esc(T('Add'))}">+</button><input type="file" hidden ${f.type === 'photos' ? 'accept="image/*"' : 'accept="image/*,application/pdf,.dwg,.dxf"'} multiple></div>`;
+    else if (f.type === 'check') inp = `<label style="display:flex;gap:8px;align-items:center;min-height:40px"><input type="checkbox" id="${id}" ${v ? 'checked' : ''} style="width:22px;height:22px"> ${esc(T(f.checkLabel || ''))}</label>`;
+    else if (f.type === 'lines') inp = `<div class="lines" id="${id}"></div><button type="button" class="btn ghost small" data-addline="${f.k}">+ ${esc(T(f.addLabel || 'Add line'))}</button>`;
+    else if (f.type === 'note') return `<div class="field" data-k="${f.k}"><div class="alert ${f.tone || 'info'}">${f.html || esc(T(f.label))}</div></div>`;
+    else inp = `<input class="in" id="${id}" type="${f.type || 'text'}" value="${esc(v)}" placeholder="${esc(T(f.placeholder || ''))}"${f.min != null ? ` min="${f.min}"` : ''}${f.step ? ` step="${f.step}"` : ''}${f.list ? ` list="${id}_l"` : ''} inputmode="${f.type === 'number' ? 'decimal' : 'text'}">${f.list ? `<datalist id="${id}_l">${f.list.map(x => `<option value="${esc(x)}">`).join('')}</datalist>` : ''}`;
+    return `<div class="field" data-k="${f.k}">${f.type === 'check' ? '' : lab}${inp}${f.help ? `<div class="help">${esc(T(f.help))}</div>` : ''}</div>`;
+  };
+  root.innerHTML = `<div class="sheet-back"><form class="sheet" novalidate role="dialog" aria-modal="true" aria-label="${esc(T(cfg.title))}">
+    <div class="sheet-head"><h2>${esc(T(cfg.title))}</h2><button type="button" class="close" aria-label="${esc(T('Close'))}">×</button></div>
+    ${cfg.intro ? `<div class="alert ${cfg.introTone || 'info'}" style="margin-bottom:12px">${cfg.intro}</div>` : ''}
+    <div class="fields">${cfg.fields.map(fieldHtml).join('')}</div>
+    <div class="btns" style="margin-top:6px">${cfg.extraButtons || ''}<button type="submit" class="btn ${cfg.submitTone || ''}">${esc(T(cfg.submit || 'Save'))}</button></div>
+  </form></div>`;
+  const form = $('form', root);
+  const close = () => { root.innerHTML = ''; };
+  $('.close', root).onclick = close;
+  $('.sheet-back', root).addEventListener('click', e => { if (e.target.classList.contains('sheet-back')) close(); });
+  bindMics(root);
+  const applyShow = () => cfg.fields.forEach(f => { if (f.show) { const el = $(`.field[data-k="${f.k}"]`, root); if (el) el.style.display = f.show(collect(true)) ? '' : 'none'; } });
+  // segmented & multi
+  cfg.fields.filter(f => f.type === 'seg' || f.type === 'multi').forEach(f => {
+    $$('#f_' + f.k + ' button', root).forEach(b => b.addEventListener('click', () => {
+      if (f.type === 'seg') { $$('#f_' + f.k + ' button', root).forEach(x => { x.classList.remove('on'); x.setAttribute('aria-checked', 'false'); }); b.classList.add('on'); b.setAttribute('aria-checked', 'true'); }
+      else { b.classList.toggle('on'); b.setAttribute('aria-pressed', b.classList.contains('on')); }
+      if (f.onChange) f.onChange(collect(true), root);
+      applyShow();
+    }));
+  });
+  cfg.fields.forEach(f => { const el = $('#f_' + f.k, root); if (el && f.onChange && (el.tagName === 'SELECT' || el.tagName === 'INPUT')) el.addEventListener('change', () => { f.onChange(collect(true), root); applyShow(); }); else if (el && (el.tagName === 'SELECT' || el.tagName === 'INPUT')) el.addEventListener('change', applyShow); });
+  // files
+  cfg.fields.filter(f => f.type === 'photos' || f.type === 'files').forEach(f => {
+    files[f.k] = [];
+    const wrap = $('#f_' + f.k, root), input = $('input', wrap);
+    const draw = () => {
+      $$('.fp', wrap).forEach(x => x.remove());
+      files[f.k].forEach((x, i) => {
+        const d = document.createElement('div'); d.className = 'fp';
+        d.innerHTML = (x.preview ? `<img src="${x.preview}" alt="">` : esc(x.name)) + `<button type="button" aria-label="${esc(T('Remove'))}">×</button>`;
+        $('button', d).onclick = () => { files[f.k].splice(i, 1); draw(); };
+        wrap.insertBefore(d, $('.add', wrap));
+      });
+    };
+    $('.add', wrap).onclick = () => input.click();
+    input.onchange = async () => {
+      for (const file of Array.from(input.files)) {
+        try { files[f.k].push(/^image\//.test(file.type) && !/svg|gif/.test(file.type) ? await compressImage(file) : await readFile(file)); }
+        catch (e) { toast(e.message); }
+      }
+      input.value = ''; draw();
+    };
+  });
+  // lines
+  cfg.fields.filter(f => f.type === 'lines').forEach(f => {
+    const wrap = $('#f_' + f.k, root);
+    const add = (val) => {
+      const d = document.createElement('div'); d.className = 'line';
+      d.innerHTML = f.line(val || {}) + `<button type="button" class="close" style="width:36px;height:36px;flex:none" aria-label="${esc(T('Remove'))}">×</button>`;
+      $('.close', d).onclick = () => d.remove();
+      wrap.appendChild(d);
+    };
+    (vals[f.k] && vals[f.k].length ? vals[f.k] : (f.startEmpty ? [] : [{}])).forEach(add);
+    $(`[data-addline="${f.k}"]`, root).onclick = () => add({});
+  });
+  function collect(loose) {
+    const o = Object.assign({}, cfg.values || {});
+    cfg.fields.forEach(f => {
+      const el = $('#f_' + f.k, root); if (!el) return;
+      if (f.type === 'seg') { const b = $('button.on', el); o[f.k] = b ? b.dataset.v : ''; }
+      else if (f.type === 'multi') o[f.k] = $$('button.on', el).map(b => b.dataset.v);
+      else if (f.type === 'photos' || f.type === 'files') o[f.k] = (files[f.k] || []).map(x => ({ name: x.name, type: x.type, data: x.data }));
+      else if (f.type === 'check') o[f.k] = el.checked;
+      else if (f.type === 'lines') o[f.k] = $$('.line', el).map(l => f.read(l)).filter(Boolean);
+      else if (f.type !== 'note') o[f.k] = el.value.trim();
+    });
+    return o;
+  }
+  applyShow();
+  if (cfg.onOpen) cfg.onOpen(root, collect);
+  form.addEventListener('submit', async e => {
+    e.preventDefault();
+    const v = collect();
+    for (const f of cfg.fields) {
+      const hidden = f.show && !f.show(v);
+      const empty = v[f.k] == null || v[f.k] === '' || (Array.isArray(v[f.k]) && !v[f.k].length);
+      if (f.req && !hidden && empty) { toast(T(f.label) + ': ' + T('required')); const el = $('#f_' + f.k, root); if (el && el.focus) el.focus(); return; }
+    }
+    try { await cfg.onSubmit(v); close(); } catch (err) { /* toast already shown */ }
+  });
+  const first = $('input:not([type=file]):not([type=checkbox]),textarea,select', root); if (first && !cfg.noFocus) setTimeout(() => first.focus(), 50);
+}
+const subOptions = (withWhole) => (withWhole ? [['', 'Whole project']] : []).concat((D().subprojects || []).map(s => [s.id, s.name]));
+const peopleOptions = (filter) => (D().users || []).filter(u => u.active && u.id !== me().id && (!filter || filter(u))).map(u => [u.id, u.name + ' · ' + T(ROLE[u.role] || u.role)]);
+const defSub = () => S.sub !== 'all' ? S.sub : '';
+
+/* ------------------------------------------------------------------ comments */
+function commentsBlock(refType, refId) {
+  const list = (D().comments || []).filter(c => c.refType === refType && c.refId === refId);
+  return `<div class="card"><h3 style="font-size:17px;margin-bottom:8px">${T('Discussion')}</h3>
+    <div class="stack" style="gap:8px">${list.length ? list.map(c => `<div class="comment"><div class="who">${esc(U(c.by).name)} · <span style="font-weight:400;color:var(--muted)">${esc(ftime(c.createdAt))}</span></div>${esc(c.text)}${thumbs(c.photos)}</div>`).join('') : `<div class="sub">${T('No comments yet.')}</div>`}</div>
+    <button class="btn ghost small" style="margin-top:10px" data-comment="${esc(refType)}|${esc(refId)}">+ ${T('Add comment / photo')}</button></div>`;
+}
+function bindComments(root) {
+  $$('[data-comment]', root).forEach(b => b.onclick = () => {
+    const [refType, refId] = b.dataset.comment.split('|');
+    openForm({ title: 'Add comment', fields: [{ k: 'text', label: 'Comment', type: 'textarea' }, { k: 'photos', label: 'Photos', type: 'photos' }],
+      submit: 'Post', onSubmit: v => act('comment_add', { refType, refId, text: v.text, photos: v.photos }, 'Posted') });
+  });
+}
+function waLink(text) { return 'https://wa.me/?text=' + encodeURIComponent(text); }
+function waButton(text) { return `<a class="btn ghost small" href="${waLink(text)}" target="_blank" rel="noopener">${T('Copy for WhatsApp')}</a>`; }
+
+/* ------------------------------------------------------------------ shell */
+const NAV = [
+  ['home', 'My work', 'home'], ['reports', 'Reports', 'report'], ['materials', 'Materials', 'box'], ['chat', 'Messages', 'chat'], ['more', 'More', 'menu']
+];
+const SECTIONS = [
+  ['drawings', 'Drawings', 'draw'], ['approvals', 'Approvals', 'check'], ['issues', 'Issues & objections', 'warn'], ['queries', 'Queries', 'q'],
+  ['suggestions', 'Suggestions', 'bulb'], ['extrawork', 'Extra work', 'plus'], ['changes', 'Change register', 'swap'], ['approved', 'Approved materials', 'list'],
+  ['contacts', 'Contacts', 'people'], ['documents', 'Documents', 'doc'], ['progress', 'Progress report', 'chart'], ['assistant', 'Assistant', 'spark'],
+  ['settings', 'Settings', 'gear']
+];
+function sectionCount(key) {
+  const mine = myPending();
+  const map = { drawings: 'drawing', approvals: 'approval', issues: 'issue', queries: 'query', suggestions: 'suggestion', extrawork: 'extrawork', changes: 'change', approved: 'delivery' };
+  return map[key] ? mine.filter(p => p.type === map[key]).length : 0;
+}
+function shell(route, inner, opts) {
+  opts = opts || {};
+  const base = route.split('/')[0];
+  const navOn = k => (k === base || (k === 'more' && SECTIONS.some(s => s[0] === base)) || (k === 'reports' && base === 'report') || (k === 'materials' && base === 'delivery')) ? 'on' : '';
+  const nNotif = unreadNotifs(), nChat = chatUnread(), nMine = myPending().length;
+  const chips = opts.chips ? `<div class="chips" role="tablist" aria-label="${esc(T('Sub-projects'))}">${[['all', 'All']].concat((D().subprojects || []).map(s => [s.id, s.name])).map(([id, n]) =>
+    `<button class="chip-btn ${S.sub === id ? 'on' : ''}" data-sub="${esc(id)}" role="tab" aria-selected="${S.sub === id}">${esc(T(n))}</button>`).join('')}</div>` : '';
+  const initials = (me().name || '?').trim().charAt(0).toUpperCase();
+  return `<div class="shell">
+  <header class="top"><div class="top-row">
+    <a class="brand" href="#home">${logo(26)}<span>Tathastu</span></a>
+    <div class="top-actions">
+      <button class="lang" data-lang aria-label="${esc(T('Language'))}">${S.lang === 'hi' ? 'EN' : 'हिं'}</button>
+      <a class="icon-btn" href="#assistant" aria-label="${esc(T('Assistant'))}">${ic('spark', 22)}</a>
+      <a class="icon-btn" href="#notifications" aria-label="${esc(T('Notifications'))}">${ic('bell', 22)}${nNotif ? `<span class="dot">${nNotif}</span>` : ''}</a>
+      <a class="avatar" href="#settings" aria-label="${esc(T('Settings'))}">${esc(initials)}</a>
+    </div></div>${chips}</header>
+  <div class="body">
+    <nav class="side" aria-label="${esc(T('Sections'))}">${NAV.slice(0, 4).concat(SECTIONS).map(([k, l]) => {
+      const n = k === 'home' ? nMine : k === 'chat' ? nChat : sectionCount(k);
+      return `<a href="#${k}" class="${navOn(k)}">${esc(T(l))}${n ? `<span class="tag t-red">${n}</span>` : ''}</a>`; }).join('')}</nav>
+    <main class="main" id="main">${inner}</main>
+  </div>
+  <nav class="nav" aria-label="${esc(T('Main'))}">${NAV.map(([k, l, i]) => {
+    const n = k === 'home' ? nMine : k === 'chat' ? nChat : k === 'more' ? SECTIONS.reduce((s, x) => s + sectionCount(x[0]), 0) : 0;
+    return `<a href="#${k}" class="${navOn(k)}">${ic(i, 22)}${esc(T(l))}${n ? `<span class="dot">${n}</span>` : ''}</a>`; }).join('')}</nav>
+</div>`;
+}
+
+/* ------------------------------------------------------------------ router */
+const ROUTES = {};
+function render() {
+  document.documentElement.lang = S.lang === 'hi' ? 'hi' : 'en';
+  const app = $('#app');
+  if (!S.token || !S.data) { app.innerHTML = loginView(); bindLogin(); return; }
+  const route = (location.hash || '#home').slice(1) || 'home';
+  const [base, ...rest] = route.split('/');
+  const fn = ROUTES[base] || ROUTES.home;
+  let view;
+  try { view = fn(rest.join('/')); } catch (e) { console.error(e); view = { html: `<div class="alert bad">${esc(T('Something went wrong on this screen.'))} ${esc(e.message)}</div>` }; }
+  const scroll = window.scrollY, sameRoute = render._last === route;
+  app.innerHTML = shell(route, view.html, view);
+  render._last = route;
+  bindShell(app);
+  if (view.bind) view.bind($('#main'));
+  bindComments(app); bindMics(app);
+  if (sameRoute) window.scrollTo(0, scroll); else window.scrollTo(0, 0);
+}
+function bindShell(app) {
+  $$('[data-sub]', app).forEach(b => b.onclick = () => { S.sub = b.dataset.sub; store.set('sub', S.sub); render(); });
+  const lb = $('[data-lang]', app);
+  if (lb) lb.onclick = () => { S.lang = S.lang === 'hi' ? 'en' : 'hi'; store.set('lang', S.lang); store.set('langSet', true); render(); api('me_save', { lang: S.lang }, { quiet: true }).catch(() => {}); };
+  $$('[data-go]', app).forEach(b => b.onclick = () => { location.hash = b.dataset.go; });
+}
+window.addEventListener('hashchange', () => { $('#sheet-root').innerHTML = ''; render(); });
+
+/* ------------------------------------------------------------------ login */
+function loginView() {
+  const step = S.loginEmail ? 2 : 1;
+  return `<div class="login"><div class="box">
+    ${logo(56)}<h1>Tathastu</h1><p style="color:#B9C0CC;margin:0 0 20px">${T('Our new homes, one place for everyone.')}</p>
+    <form id="login" class="stack" novalidate>
+      ${step === 1 ? `<label class="f" for="em">${T('Your email')}</label><input class="in" id="em" type="email" autocomplete="email" inputmode="email" required placeholder="name@gmail.com">
+        <button class="btn gold block" type="submit">${T('Send me a login code')}</button>`
+      : `<div>${T('We sent a 6-digit code to')} <b>${esc(S.loginEmail)}</b></div>
+        <label class="f" for="cd">${T('Login code')}</label><input class="in" id="cd" inputmode="numeric" autocomplete="one-time-code" maxlength="6" required style="font-size:24px;letter-spacing:6px">
+        <button class="btn gold block" type="submit">${T('Log in')}</button>
+        <button class="btn ghost block" type="button" id="back" style="background:transparent;color:#fff;border-color:#4A5468">${T('Use a different email')}</button>`}
+      <div style="display:flex;gap:8px;justify-content:center"><button type="button" class="lang" data-lang>${S.lang === 'hi' ? 'English' : 'हिंदी'}</button></div>
+    </form></div></div>`;
+}
+function bindLogin() {
+  const f = $('#login');
+  $('[data-lang]').onclick = () => { S.lang = S.lang === 'hi' ? 'en' : 'hi'; store.set('lang', S.lang); store.set('langSet', true); render(); };
+  if ($('#back')) $('#back').onclick = () => { S.loginEmail = ''; render(); };
+  f.onsubmit = async e => {
+    e.preventDefault();
+    try {
+      if (!S.loginEmail) {
+        const em = $('#em').value.trim().toLowerCase(); if (!em.includes('@')) return toast(T('Enter your email.'));
+        await api('auth_request', { email: em }); S.loginEmail = em; render(); toast(T('Code sent. Check your email.'));
+      } else {
+        const j = await api('auth_verify', { email: S.loginEmail, code: $('#cd').value.trim() });
+        S.token = j.token; store.set('token', j.token); S.loginEmail = ''; location.hash = '#home'; render();
+        setTimeout(maybeAskPush, 1500);
+      }
+    } catch (err) { toast(err.message, 4000); }
+  };
+  const first = $('#em') || $('#cd'); if (first) first.focus();
+}
+
+/* ------------------------------------------------------------------ HOME / MY WORK */
+ROUTES.home = () => {
+  const d = D(), mine = myPending().filter(inSub), all = (d.pending || []).filter(inSub);
+  const hr = new Date().getHours(), greet = hr < 12 ? 'Good morning' : hr < 17 ? 'Good afternoon' : 'Good evening';
+  const rep = (d.reports || []).find(r => r.date === localDate());
+  const workers = rep ? Object.values(rep.workers || {}).reduce((s, n) => s + (Number(n) || 0), 0) : 0;
+  const openIssues = (d.issues || []).filter(i => i.status !== 'closed' && inSub(i)).length;
+  const exp = expiryAlerts(), offList = (d.deliveries || []).filter(x => !x.onList && x.decision === 'pending');
+  const iosBanner = isIOS() && !isStandalone() ? `<a class="alert info" href="#help" style="display:block;text-decoration:none">${T('Install Tathastu on this iPhone to get notifications: tap here for 3 easy steps.')}</a>` : '';
+  const pushBanner = isStandalone() || !isIOS() ? pushPrompt() : '';
+  const others = all.filter(p => !p.waiting.includes(me().id));
+  return { chips: true, html: `<div class="stack">
+    ${iosBanner}${pushBanner}
+    <div class="page-head"><div><div class="sub">${esc(fdate(localDate()))} · ${esc(T(ROLE[me().role] || ''))}${isApprover() && approver() ? ' · ' + T('Approving owner') : ''}</div>
+      <h1>${esc(T(greet))}, ${esc(me().name)}.</h1><div class="sub">${mine.length ? mine.length + ' ' + T(mine.length === 1 ? 'thing is waiting on you' : 'things are waiting on you') : T('Nothing is waiting on you right now.')}</div></div>
+      <button class="btn" data-go="queries/new">+ ${T('Raise a query')}</button></div>
+    <div class="grid3">
+      <a class="stat" href="#report/${localDate()}" style="text-decoration:none;color:inherit"><b style="color:#B7791F">${rep ? workers : '—'}</b><span>${T('workers today')}</span></a>
+      <a class="stat" href="#issues" style="text-decoration:none;color:inherit"><b style="color:#C2410C">${openIssues}</b><span>${T('open issues')}</span></a>
+      <a class="stat" href="#approvals" style="text-decoration:none;color:inherit"><b>${all.length}</b><span>${T('pending in project')}</span></a>
+    </div>
+    ${exp.map(x => `<a class="alert ${x.days < 0 ? 'bad' : 'warn'}" style="display:block;text-decoration:none;color:inherit" href="#materials"><b>${T('Expiry alert')}:</b> ${esc(x.b.remaining)} ${esc(x.m.unit)} ${esc(x.m.name)} ${esc(x.b.make)} ${x.days < 0 ? T('expired on') : T('expire on')} ${esc(fdate(x.b.expiry))}${x.days >= 0 ? ' (' + x.days + ' ' + T('days') + ')' : ''}</a>`).join('')}
+    ${offList.length ? `<a class="alert bad" style="display:block;text-decoration:none;color:inherit" href="#delivery/${offList[0].id}"><b>${T('Not on approved list')}:</b> ${offList.length} ${T('deliveries waiting for owner decision')}</a>` : ''}
+    <div class="cols">
+      <section class="card"><h2 style="font-size:19px">${T('Waiting on you')}</h2>
+        ${mine.length ? mine.map(p => pendingRow(p, false)).join('') : `<div class="empty">${T('All clear.')} ✓</div>`}</section>
+      <section class="card"><h2 style="font-size:19px">${T('Pending approvals & pendencies')}</h2><div class="sub">${T('Everything open in the project and who it is waiting on')}</div>
+        ${others.length ? others.slice(0, 25).map(p => pendingRow(p, true)).join('') : `<div class="empty">${T('Nothing else pending.')}</div>`}</section>
+    </div>
+    <div class="cols">
+      ${todayCard(rep)}
+      <section class="card"><h2 style="font-size:19px;margin-bottom:6px">${T('Sub-projects')}</h2>
+        ${(d.subprojects || []).map(s => { const iss = (d.issues || []).filter(i => i.sub === s.id && i.status !== 'closed').length;
+          const ap = (d.pending || []).filter(p => p.sub === s.id).length;
+          return `<a class="row" href="#" data-pick="${s.id}"><span class="grow"><span class="t">${esc(s.name)}</span><span class="s" style="display:block">${T('Stage')}: ${esc(s.stage || '—')}</span></span><span class="s"><b style="color:#C2410C">${iss}</b> ${T('issues')} · <b>${ap}</b> ${T('pending')}</span></a>`; }).join('')}
+      </section>
+    </div>
+    <section class="card"><h2 style="font-size:19px;margin-bottom:6px">${T('Recent activity')}</h2>
+      ${(d.activity || []).slice(-12).reverse().map(a => `<div class="row"><span class="grow"><b>${esc(U(a.by).name)}</b> ${esc(a.text)}</span><span class="sub">${esc(ago(a.createdAt))}</span></div>`).join('') || `<div class="empty">${T('No activity yet.')}</div>`}
+    </section></div>`,
+    bind(root) {
+      $$('[data-pick]', root).forEach(a => a.onclick = e => { e.preventDefault(); S.sub = a.dataset.pick; store.set('sub', S.sub); render(); });
+      bindPush(root);
+    } };
+};
+function todayCard(rep) {
+  if (!rep) return `<section class="card"><h2 style="font-size:19px">${T("Today's site report")}</h2><div class="empty">${T('Not filed yet.')}${isRole('builder') ? `<br><br><button class="btn gold" data-go="report/${localDate()}">${T('File morning plan')}</button>` : ''}</div></section>`;
+  const w = Object.values(rep.workers || {}).reduce((s, n) => s + (Number(n) || 0), 0);
+  const done = (rep.tasks || []).filter(t => t.status === 'done').length;
+  return `<a class="card" href="#report/${rep.date}" style="background:var(--ink);color:#fff;text-decoration:none;display:block">
+    <div style="display:flex;justify-content:space-between;align-items:baseline"><h2 style="font-size:19px">${T("Today's site report")}</h2><span style="font-size:13px;color:#B9C0CC">${rep.eveningAt ? T('evening filed') : T('morning plan only')}</span></div>
+    <div style="display:flex;gap:18px;margin:10px 0"><div><div style="font-size:32px;font-weight:700;line-height:1;color:var(--gold)">${w}</div><div style="font-size:13px;color:#B9C0CC">${T('workers')}</div></div>
+    <div><div style="font-size:32px;font-weight:700;line-height:1">${done}/${(rep.tasks || []).length}</div><div style="font-size:13px;color:#B9C0CC">${T('tasks done')}</div></div>
+    <div><div style="font-size:32px;font-weight:700;line-height:1">${(rep.photos || []).length}</div><div style="font-size:13px;color:#B9C0CC">${T('photos')}</div></div></div>
+    ${rep.pending ? `<div style="font-size:14px;color:#E5E7EB">${T('Pending')}: ${esc(rep.pending)}</div>` : ''}${rep.attention ? `<div style="font-size:14px;color:#FCD34D">${T('Attention')}: ${esc(rep.attention)}</div>` : ''}</a>`;
+}
+
+/* ------------------------------------------------------------------ PUSH NOTIFICATIONS */
+const isIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const isStandalone = () => window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const pushSupported = () => 'Notification' in self && 'serviceWorker' in navigator && 'PushManager' in self && CFG.FIREBASE && CFG.FIREBASE.apiKey;
+function pushPrompt() {
+  if (!pushSupported() || !D().pushReady) return '';
+  if (Notification.permission === 'granted' && store.get('pushOk', false)) return '';
+  if (Notification.permission === 'denied') return store.get('pushDeniedSeen', false) ? '' : `<div class="alert warn">${T('Notifications are blocked. Turn them on in your phone Settings → Notifications → Tathastu.')}</div>`;
+  return `<div class="alert info" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><span style="flex:1 1 200px">${T('Get a phone alert when something needs you.')}</span><button class="btn small" data-push>${T('Turn on notifications')}</button></div>`;
+}
+function bindPush(root) { $$('[data-push]', root).forEach(b => b.onclick = () => enablePush(true)); }
+let fbLoaded = null;
+function loadScript(src) { return new Promise((res, rej) => { const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = () => rej(new Error('Could not load ' + src)); document.head.appendChild(s); }); }
+async function enablePush(fromTap) {
+  try {
+    if (!pushSupported()) { if (fromTap) toast(isIOS() && !isStandalone() ? T('First add Tathastu to the Home Screen, then open it from the icon.') : T('Notifications are not available on this phone.'), 4000); return; }
+    const perm = await Notification.requestPermission();
+    if (perm !== 'granted') { store.set('pushDeniedSeen', false); if (fromTap) toast(T('Notifications not allowed.')); render(); return; }
+    if (!fbLoaded) fbLoaded = loadScript('https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js').then(() => loadScript('https://www.gstatic.com/firebasejs/10.14.1/firebase-messaging-compat.js'));
+    await fbLoaded;
+    if (!firebase.apps.length) firebase.initializeApp(CFG.FIREBASE);
+    const reg = await navigator.serviceWorker.ready;
+    const token = await firebase.messaging().getToken({ vapidKey: CFG.VAPID_KEY, serviceWorkerRegistration: reg });
+    if (!token) throw new Error(T('Could not get a notification token.'));
+    await api('push_register', { token }, { quiet: true });
+    store.set('pushOk', true); store.set('pushToken', token);
+    if (fromTap) toast(T('Notifications are on.'));
+    render();
+  } catch (e) { if (fromTap) toast(e.message, 4000); }
+}
+function maybeAskPush() { if (pushSupported() && Notification.permission === 'granted') enablePush(false); }
+
+ROUTES.help = () => ({ html: `<div class="stack"><div class="page-head"><h1>${T('Install Tathastu')}</h1></div>
+  <section class="card"><h2 style="font-size:19px;margin-bottom:8px">iPhone / iPad</h2><ol style="margin:0;padding-left:20px;line-height:1.8">
+    <li>${T('Open this page in Safari.')}</li><li>${T('Tap the Share button (square with an arrow), then "Add to Home Screen".')}</li>
+    <li>${T('Open Tathastu from the new icon on your home screen and log in.')}</li><li>${T('Tap "Turn on notifications" and then Allow.')}</li></ol>
+    <p class="sub">${T('Needs iOS 16.4 or newer. If you tapped "Don\'t Allow" by mistake: Settings → Notifications → Tathastu.')}</p></section>
+  <section class="card"><h2 style="font-size:19px;margin-bottom:8px">Android</h2><ol style="margin:0;padding-left:20px;line-height:1.8">
+    <li>${T('Open this page in Chrome.')}</li><li>${T('Tap ⋮ (three dots) → "Install app" or "Add to Home screen".')}</li><li>${T('Open Tathastu from the icon and tap "Turn on notifications".')}</li></ol></section>
+  <section class="card"><h2 style="font-size:19px;margin-bottom:8px">${T('Voice typing')}</h2><p style="margin:0">${T('Tap the mic on your phone keyboard to speak in Hindi or English in any box. On Android the yellow mic button in forms also works.')}</p></section></div>` });
+
+/* ------------------------------------------------------------------ NOTIFICATIONS */
+ROUTES.notifications = () => {
+  const list = (D().notifications || []).slice().reverse();
+  return { html: `<div class="stack"><div class="page-head"><h1>${T('Notifications')}</h1>${list.some(n => !n.read) ? `<button class="btn ghost small" id="readall">${T('Mark all read')}</button>` : ''}</div>
+    <section class="card">${list.length ? list.map(n => `<a class="row" href="#${esc(n.link || 'home')}" data-nid="${n.id}"><span class="bar ${n.read ? 'b-gray' : 'b-orange'}"></span><span class="grow"><span class="t" style="display:block">${esc(n.title)}</span><span class="s">${esc(n.body)}</span></span><span class="sub">${esc(ago(n.createdAt))}</span></a>`).join('') : `<div class="empty">${T('No notifications yet.')}</div>`}</section></div>`,
+    bind(root) {
+      const ra = $('#readall', root); if (ra) ra.onclick = () => act('notif_read', { all: true });
+      $$('[data-nid]', root).forEach(a => a.addEventListener('click', () => api('notif_read', { ids: [a.dataset.nid] }, { quiet: true }).catch(() => {})));
+    } };
+};
+
+/* ------------------------------------------------------------------ MORE */
+ROUTES.more = () => ({ html: `<div class="stack"><div class="page-head"><div><h1>${esc(me().name)}</h1><div class="sub">${esc(T(ROLE[me().role]))}${me().title ? ' · ' + esc(me().title) : ''}</div></div></div>
+  <div class="tiles">${SECTIONS.map(([k, l, i]) => { const n = sectionCount(k); return `<a class="tile" href="#${k}">${ic(i, 26)}${esc(T(l))}${n ? `<span class="dot">${n}</span>` : ''}</a>`; }).join('')}
+  <a class="tile" href="#help">${ic('shield', 26)}${T('Install & help')}</a></div></div>` });
+
+/* ------------------------------------------------------------------ list helper */
+function listPage(o) {
+  const tabs = o.tabs ? `<div class="tabs">${o.tabs.map(([k, l]) => `<a href="#${o.route}${k === o.tabs[0][0] ? '' : '/~' + k}" class="${o.tab === k ? 'on' : ''}">${esc(T(l))}</a>`).join('')}</div>` : '';
+  return `<div class="stack"><div class="page-head"><div><h1>${esc(T(o.title))}</h1>${o.sub ? `<div class="sub">${esc(T(o.sub))}</div>` : ''}</div>${o.add || ''}</div>${tabs}${o.before || ''}
+    <section class="card">${o.rows.length ? o.rows.join('') : `<div class="empty">${esc(T(o.empty || 'Nothing here yet.'))}</div>`}</section>${o.after || ''}</div>`;
+}
+const itemRow = (href, tone, label, title, sub, right) => `<a class="row" href="${href}"><span class="bar b-${tone}"></span><span class="grow">${label ? `<span class="s" style="font-weight:600">${label}</span>` : ''}<span class="t" style="display:block">${esc(title)}</span><span class="s">${sub}</span></span>${right || ''}</a>`;
+const newest = arr => arr.slice().sort((a, b) => String(b.createdAt || b.date).localeCompare(String(a.createdAt || a.date)));
+const notFound = () => ({ html: `<div class="empty">${T('Not found. It may have been removed.')}</div>` });
+const tl = (cls, txt) => `<div class="${cls}">${txt}</div>`;
+const header = (title, chipsHtml, sub) => `<div class="page-head"><div>${sub ? `<div class="sub">${sub}</div>` : ''}<h1>${esc(title)}</h1><div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap">${chipsHtml || ''}</div></div></div>`;
+
+/* ------------------------------------------------------------------ DRAWINGS */
+const DSTAT = {
+  review: ['Waiting approval: vastu + owner', 'amber'], rejected: ['Rejected: architect to revise', 'red'], approved: ['Approved: architect to push to builder', 'blue'],
+  pushed: ['With builder: accept or object', 'blue'], objection: ['Builder objection', 'red'], gfc: ['Good for construction', 'green'],
+  superseded: ['Superseded', 'gray'], replaced: ['Replaced by newer revision', 'gray']
+};
+ROUTES.drawings = (arg) => {
+  const tab = arg === '~old' ? 'old' : 'current';
+  const groups = {};
+  (D().drawings || []).filter(inSub).forEach(d => { (groups[d.group] = groups[d.group] || []).push(d); });
+  const rows = Object.values(groups).map(revs => revs.sort((a, b) => b.rev - a.rev)).filter(revs => tab === 'old' || true)
+    .flatMap(revs => tab === 'current' ? [revs.find(r => r.status !== 'superseded' && r.status !== 'replaced') || revs[0]] : revs.filter(r => r.status === 'superseded' || r.status === 'replaced'))
+    .filter(Boolean).sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)))
+    .map(d => { const [lbl, tone] = DSTAT[d.status] || [d.status, 'gray'];
+      return `<a class="row" href="#drawing/${d.id}"><span style="width:56px;height:56px;flex:none;border-radius:8px;overflow:hidden;background:#E8EEF7;border:1px solid #C7D2E3">${d.files && d.files[0] ? `<img loading="lazy" src="${driveThumb(d.files[0].id, 160)}" alt="" style="width:100%;height:100%;object-fit:cover">` : ''}</span>
+      <span class="grow"><span class="t" style="display:block">${esc(SP(d.sub))} · ${esc(d.title)}</span><span class="s">${T('Rev')} ${esc(d.rev)} · ${esc(fdate(d.updatedAt))}</span><br>${tag(lbl, tone)}</span></a>`; });
+  return { chips: true, html: listPage({ route: 'drawings', title: 'Drawings', sub: 'Architect issues → vastu & owner approve → pushed to builder → builder accepts', tabs: [['current', 'Current'], ['old', 'Old revisions']], tab,
+    add: isRole('architect') ? `<button class="btn" id="newdwg">+ ${T('Issue drawing')}</button>` : '', rows, empty: 'No drawings yet.' }),
+    bind(root) { const b = $('#newdwg', root); if (b) b.onclick = () => drawingForm(); } };
+};
+function drawingForm(group) {
+  const prev = group ? (D().drawings || []).filter(d => d.group === group).sort((a, b) => b.rev - a.rev)[0] : null;
+  openForm({ title: prev ? 'Issue new revision' : 'Issue drawing', values: { sub: prev ? prev.sub : defSub(), title: prev ? prev.title : '' },
+    intro: prev ? esc(T('Current')) + ': ' + esc(prev.title) + ' · Rev ' + esc(prev.rev) + '. ' + esc(T('The new revision goes to vastu and owner for approval.')) : esc(T('It goes to the vastu consultant and the approving owner. After both approve, you push it to the builder.')),
+    fields: [{ k: 'sub', label: 'For', type: 'select', options: subOptions(true) }, { k: 'title', label: 'Drawing name', req: true, placeholder: 'e.g. Ground floor plan' },
+      { k: 'note', label: prev ? 'What changed in this revision' : 'Note', type: 'textarea', req: !!prev }, { k: 'files', label: 'Drawing file (PDF or photo)', type: 'files', req: true }],
+    submit: 'Send for approval', onSubmit: v => act('drawing_upload', Object.assign(v, { group: group || '' }), 'Drawing sent for approval') });
+}
+ROUTES.drawing = (id) => {
+  const d = (D().drawings || []).find(x => x.id === id); if (!d) return notFound();
+  const [lbl, tone] = DSTAT[d.status] || [d.status, 'gray'];
+  const revs = (D().drawings || []).filter(x => x.group === d.group).sort((a, b) => b.rev - a.rev);
+  const vt = d.vastu === 'approved' ? 'done' : d.vastu === 'rejected' ? 'bad' : 'now', ot = d.owner === 'approved' ? 'done' : d.owner === 'rejected' ? 'bad' : 'now';
+  const canVote = d.status === 'review' && ((isRole('vastu') && d.vastu === 'pending') || (isApprover() && d.owner === 'pending'));
+  const btns = [];
+  if (canVote) btns.push(`<button class="btn red" data-vote="rejected">${T('Reject')}</button><button class="btn green" data-vote="approved">${T('Approve')}</button>`);
+  if (isRole('architect') && d.status === 'approved') btns.push(`<button class="btn gold" id="push">${T('Push to builder')}</button>`);
+  if (isRole('builder') && d.status === 'pushed' && d.builder === 'pending') btns.push(`<button class="btn red" id="object">${T('Raise objection')}</button><button class="btn green" id="accept">${T('Accept')}</button>`);
+  if (isRole('architect') && d.status === 'objection') btns.push(`<button class="btn ghost" id="clarify">${T('Clarify (no change)')}</button>`);
+  if (isRole('architect') && ['review', 'rejected', 'approved', 'objection', 'pushed', 'gfc'].includes(d.status) && d.rev === revs[0].rev) btns.push(`<button class="btn" id="newrev">${T('Issue new revision')}</button>`);
+  return { html: `<div class="stack">${header(d.title, tag(lbl, tone) + ' ' + tag(SP(d.sub), 'gray'), T('Drawing') + ' · Rev ' + esc(d.rev))}
+    ${d.status === 'superseded' || d.status === 'replaced' ? `<div class="alert bad"><b>${T('Do not build from this revision.')}</b> ${T('A newer revision exists.')}</div>` : ''}
+    ${d.status === 'gfc' ? `<div class="alert good"><b>${T('Good for construction.')}</b> ${T('Approved by vastu and owner, accepted by builder.')}</div>` : ''}
+    <section class="card">${thumbs(d.files)}${d.note ? `<p style="margin:10px 0 0"><b>${T('Note')}:</b> ${esc(d.note)}</p>` : ''}</section>
+    <section class="card"><h3 style="font-size:17px;margin-bottom:10px">${T('Approval trail')}</h3><div class="timeline">
+      ${tl('done', `<b>${T('Issued by')} ${esc(U(d.createdBy).name)}</b> · ${esc(ftime(d.createdAt))}`)}
+      ${tl(vt, `<b>${T('Vastu consultant')}:</b> ${esc(T(d.vastu || 'pending'))}${d.vastuBy ? ' · ' + esc(U(d.vastuBy).name) + ' · ' + esc(ftime(d.vastuAt)) : ''}${d.vastuNote ? `<br>"${esc(d.vastuNote)}"` : ''}`)}
+      ${tl(ot, `<b>${T('Approving owner')}:</b> ${esc(T(d.owner || 'pending'))}${d.ownerBy ? ' · ' + esc(U(d.ownerBy).name) + ' · ' + esc(ftime(d.ownerAt)) : ''}${d.ownerNote ? `<br>"${esc(d.ownerNote)}"` : ''}`)}
+      ${tl(d.pushedAt ? 'done' : '', `<b>${T('Pushed to builder')}</b>${d.pushedAt ? ' · ' + esc(ftime(d.pushedAt)) : ' — ' + T('after both approve')}`)}
+      ${tl(d.builder === 'accepted' ? 'done' : d.builder === 'objected' ? 'bad' : d.builder === 'pending' ? 'now' : '', `<b>${T('Builder')}:</b> ${esc(T(d.builder || 'not yet'))}${d.builderBy ? ' · ' + esc(U(d.builderBy).name) + ' · ' + esc(ftime(d.builderAt)) : ''}${d.builderNote ? `<br>"${esc(d.builderNote)}"` : ''}`)}
+    </div></section>
+    ${btns.length ? `<div class="btns">${btns.join('')}</div>` : ''}
+    <div class="btns"><button class="btn ghost small" data-go="queries/new?ref=drawing:${d.id}">${T('Ask a query on this drawing')}</button>${waButton('Tathastu · ' + d.title + ' Rev ' + d.rev + ' (' + SP(d.sub) + '): ' + T(lbl))}</div>
+    ${commentsBlock('drawing', d.id)}
+    ${revs.length > 1 ? `<section class="card"><h3 style="font-size:17px;margin-bottom:4px">${T('All revisions')}</h3>${revs.map(r => `<a class="row" href="#drawing/${r.id}"><span class="grow">Rev ${esc(r.rev)} · ${esc(fdate(r.createdAt))}${r.note ? ' · ' + esc(r.note) : ''}</span>${tag((DSTAT[r.status] || [r.status])[0], (DSTAT[r.status] || [0, 'gray'])[1])}</a>`).join('')}</section>` : ''}
+  </div>`, bind(root) {
+    $$('[data-vote]', root).forEach(b => b.onclick = () => { const dec = b.dataset.vote;
+      openForm({ title: dec === 'approved' ? 'Approve drawing' : 'Reject drawing', fields: [{ k: 'note', label: dec === 'approved' ? 'Remark (optional)' : 'Reason for rejecting', type: 'textarea', req: dec !== 'approved' }],
+        submit: dec === 'approved' ? 'Approve' : 'Reject', submitTone: dec === 'approved' ? 'green' : 'redfill', onSubmit: v => act('drawing_vote', { id, decision: dec, note: v.note }, 'Saved') }); });
+    const on = (sel, fn) => { const el = $(sel, root); if (el) el.onclick = fn; };
+    on('#push', () => act('drawing_push', { id }, 'Pushed to builder'));
+    on('#accept', () => openForm({ title: 'Accept drawing', intro: esc(T('By accepting you confirm you received and understood this drawing and can build it.')), fields: [{ k: 'note', label: 'Remark (optional)', type: 'textarea' }], submit: 'Accept', submitTone: 'green', onSubmit: v => act('drawing_builder', { id, decision: 'accepted', note: v.note }, 'Accepted') }));
+    on('#object', () => openForm({ title: 'Raise objection on drawing', fields: [{ k: 'note', label: 'What is the problem?', type: 'textarea', req: true }, { k: 'photos', label: 'Site photos (optional)', type: 'photos' }], submit: 'Send objection', submitTone: 'redfill', onSubmit: v => act('drawing_builder', { id, decision: 'objected', note: v.note, photos: v.photos }, 'Objection sent') }));
+    on('#clarify', () => openForm({ title: 'Clarify objection', intro: esc(T('Use this when no drawing change is needed. To change the drawing, issue a new revision instead.')), fields: [{ k: 'note', label: 'Clarification', type: 'textarea', req: true }, { k: 'photos', label: 'Sketch or photo (optional)', type: 'photos' }], submit: 'Send to builder', onSubmit: v => act('drawing_clarify', { id, note: v.note, photos: v.photos }, 'Sent') }));
+    on('#newrev', () => drawingForm(d.group));
+  } };
+};
+
+/* ------------------------------------------------------------------ APPROVALS */
+const AKIND = { general: ['Approval', 'green'], hold: ['Hold point · before casting', 'red'], cover: ['Check before covering', 'purple'] };
+ROUTES.approvals = (arg) => {
+  const tab = arg === '~done' ? 'done' : 'open';
+  const pend = (D().pending || []).filter(inSub).filter(p => ['drawing', 'extrawork', 'change', 'approval', 'delivery'].includes(p.type));
+  const items = newest((D().approvals || []).filter(inSub).filter(a => tab === 'open' ? a.status === 'pending' : a.status !== 'pending'));
+  const rows = tab === 'open' ? pend.map(p => pendingRow(p, true)) : items.map(a => itemRow('#approval/' + a.id, a.status === 'approved' ? 'green' : 'red', esc(T(AKIND[a.kind][0])), a.title, esc(SP(a.sub)) + ' · ' + esc(fdate(a.createdAt)), tag(a.status, a.status === 'approved' ? 'green' : 'red')));
+  return { chips: true, html: listPage({ route: 'approvals', title: 'Approvals', sub: 'Drawings, extra work, changes, sign-offs and materials waiting for a decision', tabs: [['open', 'Pending'], ['done', 'Decided sign-offs']], tab,
+    add: ['owner', 'architect', 'builder'].includes(me().role) ? `<button class="btn" id="newap">+ ${T('Ask for sign-off')}</button>` : '', rows, empty: tab === 'open' ? 'Nothing pending.' : 'No decided sign-offs yet.' }),
+    bind(root) { const b = $('#newap', root); if (b) b.onclick = approvalForm; } };
+};
+function approvalForm() {
+  openForm({ title: 'Ask for sign-off', values: { kind: isRole('builder') ? 'hold' : 'general', sub: defSub() },
+    fields: [{ k: 'kind', label: 'Type', type: 'seg', options: [['hold', 'Before casting'], ['cover', 'Before covering pipes/wires'], ['general', 'Other approval']] },
+      { k: 'sub', label: 'For', type: 'select', options: subOptions(true) }, { k: 'title', label: 'What needs sign-off', req: true, placeholder: 'e.g. First-floor slab ready to cast' },
+      { k: 'body', label: 'Details', type: 'textarea' }, { k: 'files', label: 'Photos / files', type: 'files', help: 'Required for checks before covering' },
+      { k: 'required', label: 'Who must approve', type: 'multi', options: peopleOptions(), show: v => v.kind === 'general' },
+      { k: 'n', type: 'note', label: 'Architect and approving owner will be asked automatically.', show: v => v.kind !== 'general' }],
+    submit: 'Send', onSubmit: v => act('approval_create', v, 'Sent for sign-off') });
+}
+ROUTES.approval = (id) => {
+  const a = (D().approvals || []).find(x => x.id === id); if (!a) return notFound();
+  const [kl, kt] = AKIND[a.kind] || AKIND.general, votes = a.votes || {};
+  const mine = a.status === 'pending' && (a.required || []).includes(me().id) && !votes[me().id];
+  return { html: `<div class="stack">${header(a.title, tag(kl, kt) + ' ' + tag(a.status, a.status === 'approved' ? 'green' : a.status === 'rejected' ? 'red' : 'amber') + ' ' + tag(SP(a.sub)), T('Asked by') + ' ' + esc(U(a.by).name) + ' · ' + esc(ftime(a.createdAt)))}
+    ${a.kind === 'hold' && a.status !== 'approved' ? `<div class="alert bad"><b>${T('Do not cast concrete until everyone signs.')}</b></div>` : ''}
+    <section class="card">${a.body ? `<p style="margin:0 0 10px">${esc(a.body)}</p>` : ''}${thumbs(a.files)}</section>
+    <section class="card"><h3 style="font-size:17px;margin-bottom:8px">${T('Sign-offs')}</h3>${(a.required || []).map(uid => { const v = votes[uid];
+      return `<div class="row"><span class="grow">${esc(U(uid).name)} <span class="sub">· ${esc(T(ROLE[U(uid).role] || ''))}</span>${v && v.note ? `<br><span class="s">"${esc(v.note)}"</span>` : ''}</span>${v ? tag(v.v, v.v === 'approved' ? 'green' : 'red') + ` <span class="sub">${esc(fdate(v.at))}</span>` : tag('pending', 'amber')}</div>`; }).join('')}</section>
+    ${mine ? `<div class="btns"><button class="btn red" data-v="rejected">${T('Reject')}</button><button class="btn green" data-v="approved">${T('Approve')}</button></div>` : ''}
+    ${commentsBlock('approval', a.id)}</div>`,
+    bind(root) { $$('[data-v]', root).forEach(b => b.onclick = () => { const dec = b.dataset.v;
+      openForm({ title: dec === 'approved' ? 'Approve' : 'Reject', fields: [{ k: 'note', label: dec === 'approved' ? 'Remark (optional)' : 'Reason', type: 'textarea', req: dec !== 'approved' }], submit: dec === 'approved' ? 'Approve' : 'Reject', submitTone: dec === 'approved' ? 'green' : 'redfill', onSubmit: v => act('approval_vote', { id, decision: dec, note: v.note }, 'Saved') }); }); } };
+};
+
+/* ------------------------------------------------------------------ ISSUES */
+const ISTAT = { open: ['Open', 'red'], working: ['Working', 'amber'], fixed: ['Fixed – to check', 'blue'], reopened: ['Reopened', 'red'], closed: ['Closed', 'green'] };
+ROUTES.issues = (arg) => {
+  const tab = arg === '~fixed' ? 'fixed' : arg === '~closed' ? 'closed' : 'open';
+  const list = newest((D().issues || []).filter(inSub).filter(i => tab === 'open' ? ['open', 'working', 'reopened'].includes(i.status) : i.status === tab));
+  const rows = list.map(i => `<a class="row" href="#issue/${i.id}">${i.photos && i.photos[0] ? `<span style="width:60px;height:60px;flex:none;border-radius:8px;overflow:hidden;background:#E7E3DA"><img loading="lazy" src="${driveThumb(i.photos[0].id, 160)}" alt="" style="width:100%;height:100%;object-fit:cover"></span>` : `<span class="bar b-${i.kind === 'objection' ? 'red' : 'orange'}"></span>`}
+    <span class="grow">${i.kind === 'objection' ? tag('Architect objection', 'red') : tag(T('Defect') + ' · ' + T(i.severity), i.severity === 'High' ? 'orange' : 'amber')} <span class="sub">${esc(SP(i.sub))} · ${esc(ago(i.createdAt))}</span>
+    <span class="t" style="display:block">${esc(i.title)}</span><span class="s">${T('Assigned to')} ${esc(U(i.assignee).name)}${i.subcon ? ' · ' + esc(subconName(i.subcon)) : ''} · ${esc(T(ISTAT[i.status][0]))}</span></span></a>`);
+  const n = s => (D().issues || []).filter(inSub).filter(i => s === 'open' ? ['open', 'working', 'reopened'].includes(i.status) : i.status === s).length;
+  return { chips: true, html: listPage({ route: 'issues', title: 'Issues & objections', tabs: [['open', T('Open') + ' ' + n('open')], ['fixed', T('Fixed, to check') + ' ' + n('fixed')], ['closed', 'Closed']], tab,
+    add: `<button class="btn" id="newiss">+ ${T('Report issue')}</button>`, rows, empty: 'No issues here.' }),
+    bind(root) { $('#newiss', root).onclick = () => issueForm(); } };
+};
+const subconName = id => { const s = (D().subcons || []).find(x => x.id === id); return s ? s.trade + ' · ' + s.name : ''; };
+function issueForm(pre) {
+  const assignees = peopleOptions(u => ['builder', 'other', 'architect'].includes(u.role));
+  const builder = (D().users || []).find(u => u.role === 'builder' && u.active);
+  openForm({ title: 'Report an issue', values: Object.assign({ kind: 'defect', sub: defSub(), severity: 'Medium', assignee: builder ? builder.id : '' }, pre || {}),
+    fields: [
+      ...(isRole('architect') || isOwner() ? [{ k: 'kind', label: 'Type', type: 'seg', options: [['defect', 'Quality defect'], ['objection', 'Architect objection']] }] : []),
+      { k: 'sub', label: 'Where', type: 'select', options: subOptions(true) }, { k: 'location', label: 'Floor / room', placeholder: 'e.g. GF kitchen, east wall' },
+      { k: 'title', label: 'What is wrong', req: true }, { k: 'body', label: 'Details', type: 'textarea' },
+      { k: 'severity', label: 'How serious', type: 'seg', options: [['Low', 'Low'], ['Medium', 'Medium'], ['High', 'High']] },
+      { k: 'photos', label: 'Photos', type: 'photos' }, { k: 'assignee', label: 'Responsible', type: 'select', options: assignees },
+      { k: 'subcon', label: 'Sub-contractor (optional)', type: 'select', options: [['', '—']].concat((D().subcons || []).map(s => [s.id, s.trade + ' · ' + s.name])) }],
+    submit: 'Report', onSubmit: v => act('issue_create', v, 'Issue reported') });
+}
+ROUTES.issue = (id) => {
+  const i = (D().issues || []).find(x => x.id === id); if (!i) return notFound();
+  const [sl, st] = ISTAT[i.status] || [i.status, 'gray'];
+  const mineToFix = i.assignee === me().id && ['open', 'working', 'reopened'].includes(i.status);
+  const checker = (me().id === i.by || isOwner() || isRole('architect')) && i.status === 'fixed';
+  const steps = ['open', 'working', 'fixed', 'closed'], idx = steps.indexOf(i.status === 'reopened' ? 'open' : i.status);
+  return { html: `<div class="stack">${header(i.title, (i.kind === 'objection' ? tag('Architect objection', 'red') : tag(T('Defect') + ' · ' + T(i.severity), 'orange')) + ' ' + tag(sl, st) + ' ' + tag(SP(i.sub)), T('Raised by') + ' ' + esc(U(i.by).name) + ' · ' + esc(ftime(i.createdAt)))}
+    <section class="card"><div class="meter" aria-label="${esc(T('Progress'))}">${steps.map((s, k) => `<span style="flex:1;margin-right:3px;background:${k <= idx ? 'var(--ink)' : '#E2DED5'}"></span>`).join('')}</div>
+      <div style="display:flex;justify-content:space-between;font-size:12px;color:var(--muted);margin-top:3px">${steps.map(s => `<span>${esc(T(ISTAT[s][0].split(' ')[0]))}</span>`).join('')}</div></section>
+    ${i.kind === 'objection' && i.status !== 'closed' ? `<div class="alert bad">${T('Builder must reply to this objection before the work goes ahead.')}</div>` : ''}
+    <section class="card"><div class="kv"><div><div class="k">${T('Location')}</div>${esc(i.location || '—')}</div><div><div class="k">${T('Assigned to')}</div>${esc(U(i.assignee).name)}</div>
+      ${i.subcon ? `<div><div class="k">${T('Sub-contractor')}</div>${esc(subconName(i.subcon))}</div>` : ''}<div><div class="k">${T('Updated')}</div>${esc(ago(i.updatedAt))}</div></div>
+      ${i.body ? `<p style="margin:10px 0">${esc(i.body)}</p>` : ''}${thumbs(i.photos)}</section>
+    ${i.fixPhotos && i.fixPhotos.length || i.fixNote ? `<section class="card"><h3 style="font-size:17px;margin-bottom:6px">${T('Fix')}</h3>${i.fixNote ? `<p style="margin:0 0 8px">${esc(i.fixNote)}</p>` : ''}${thumbs(i.fixPhotos)}</section>` : ''}
+    <div class="btns">
+      ${mineToFix && i.status !== 'working' ? `<button class="btn ghost" data-st="working">${T('Working on it')}</button>` : ''}
+      ${mineToFix ? `<button class="btn green" data-st="fixed">${T('Mark fixed (with photo)')}</button>` : ''}
+      ${checker ? `<button class="btn red" data-st="reopened">${T('Not fixed')}</button><button class="btn green" data-st="closed">${T('Checked, close')}</button>` : ''}
+      ${(isOwner() || isRole('architect') || isRole('builder')) && i.status !== 'closed' ? `<button class="btn ghost small" data-st="assign">${T('Reassign')}</button>` : ''}
+    </div>
+    <div class="btns">${waButton('Tathastu issue (' + SP(i.sub) + '): ' + i.title + (i.location ? ' — ' + i.location : '') + '. ' + T('Status') + ': ' + T(sl))}</div>
+    ${commentsBlock('issue', i.id)}</div>`,
+    bind(root) { $$('[data-st]', root).forEach(b => b.onclick = () => {
+      const s = b.dataset.st;
+      if (s === 'working') return act('issue_status', { id, status: s }, 'Updated');
+      if (s === 'closed') return act('issue_status', { id, status: s }, 'Closed');
+      if (s === 'fixed') return openForm({ title: 'Mark fixed', fields: [{ k: 'photos', label: 'Photo of the fix', type: 'photos' }, { k: 'note', label: 'What was done', type: 'textarea' }], submit: 'Mark fixed', submitTone: 'green', onSubmit: v => act('issue_status', { id, status: s, photos: v.photos, note: v.note }, 'Marked fixed') });
+      if (s === 'reopened') return openForm({ title: 'Not fixed', fields: [{ k: 'note', label: 'What is still wrong', type: 'textarea', req: true }, { k: 'photos', label: 'Photos', type: 'photos' }], submit: 'Reopen', submitTone: 'redfill', onSubmit: v => act('issue_status', { id, status: s, photos: v.photos, note: v.note }, 'Reopened') });
+      if (s === 'assign') return openForm({ title: 'Reassign', values: { assignee: i.assignee, subcon: i.subcon }, fields: [{ k: 'assignee', label: 'Responsible', type: 'select', options: peopleOptions(u => u.role !== 'vastu').concat([[me().id, me().name]]) }, { k: 'subcon', label: 'Sub-contractor', type: 'select', options: [['', '—']].concat((D().subcons || []).map(x => [x.id, x.trade + ' · ' + x.name])) }], onSubmit: v => act('issue_status', { id, status: 'assign', assignee: v.assignee, subcon: v.subcon }, 'Reassigned') });
+    }); } };
+};
+
+/* ------------------------------------------------------------------ QUERIES */
+const QSTAT = { open: ['Waiting for answer', 'amber'], answered: ['Answered', 'blue'], closed: ['Closed', 'green'] };
+ROUTES.queries = (arg) => {
+  const opening = arg && arg.indexOf('new') === 0 ? arg : '';
+  if (opening) { try { history.replaceState(null, '', '#queries'); } catch (e) {} arg = ''; }
+  const tab = arg === '~mine' ? 'mine' : arg === '~all' ? 'all' : 'tome';
+  const list = newest((D().queries || []).filter(inSub).filter(q => tab === 'tome' ? q.to === me().id : tab === 'mine' ? q.by === me().id : true));
+  const rows = list.map(q => itemRow('#query/' + q.id, QSTAT[q.status][1], esc(U(q.by).name) + ' → ' + esc(U(q.to).name), q.title, esc(SP(q.sub)) + ' · ' + esc(ago(q.createdAt)), tag(QSTAT[q.status][0], QSTAT[q.status][1])));
+  return { chips: true, html: listPage({ route: 'queries', title: 'Queries', tabs: [['tome', 'To me'], ['mine', 'Asked by me'], ['all', 'All']], tab,
+    add: `<button class="btn" id="newq">+ ${T('Raise a query')}</button>`, rows, empty: 'No queries here.' }), bind(root) { $('#newq', root).onclick = () => queryForm(''); if (opening) setTimeout(() => queryForm(opening), 0); } };
+};
+function queryForm(arg, pre) {
+  const ref = /ref=([a-z]+):([\w]+)/.exec(arg || '');
+  const refRec = ref && ref[1] === 'drawing' ? (D().drawings || []).find(d => d.id === ref[2]) : null;
+  const arch = (D().users || []).find(u => u.role === 'architect' && u.active);
+  openForm({ title: 'Raise a query', values: Object.assign({ sub: refRec ? refRec.sub : defSub(), to: refRec && arch ? arch.id : '', title: refRec ? refRec.title + ' Rev ' + refRec.rev + ': ' : '' }, pre || {}),
+    intro: refRec ? esc(T('About drawing')) + ': ' + esc(refRec.title) + ' · Rev ' + esc(refRec.rev) : '',
+    fields: [{ k: 'to', label: 'To', type: 'select', req: true, options: [['', T('Choose person')]].concat(peopleOptions()) }, { k: 'sub', label: 'About', type: 'select', options: subOptions(true) },
+      { k: 'title', label: 'Question', req: true }, { k: 'body', label: 'Details', type: 'textarea' }, { k: 'photos', label: 'Photos', type: 'photos' }],
+    submit: 'Send query', onSubmit: v => act('query_create', Object.assign(v, refRec ? { refType: 'drawing', refId: refRec.id } : {}), 'Query sent') });
+}
+ROUTES.query = (id) => {
+  const q = (D().queries || []).find(x => x.id === id); if (!q) return notFound();
+  const [sl, st] = QSTAT[q.status];
+  const ref = q.refType === 'drawing' ? (D().drawings || []).find(d => d.id === q.refId) : null;
+  return { html: `<div class="stack">${header(q.title, tag(sl, st) + ' ' + tag(SP(q.sub)), esc(U(q.by).name) + ' → ' + esc(U(q.to).name) + ' · ' + esc(ftime(q.createdAt)))}
+    ${ref ? `<a class="alert info" style="display:block;text-decoration:none" href="#drawing/${ref.id}">${T('About drawing')}: ${esc(ref.title)} · Rev ${esc(ref.rev)} →</a>` : ''}
+    <section class="card">${q.body ? `<p style="margin:0 0 8px">${esc(q.body)}</p>` : ''}${thumbs(q.photos)}${!q.body && !(q.photos || []).length ? `<div class="sub">${T('No details.')}</div>` : ''}</section>
+    ${q.answer ? `<section class="card" style="background:#EFF6FF"><div class="sub"><b>${esc(U(q.to).name)}</b> ${T('answered')} · ${esc(ftime(q.answeredAt))}</div><p style="margin:6px 0">${esc(q.answer)}</p>${thumbs(q.answerPhotos)}</section>` : ''}
+    <div class="btns">${q.to === me().id && q.status === 'open' ? `<button class="btn" id="ans">${T('Answer')}</button>` : ''}
+      ${q.by === me().id && q.status === 'answered' ? `<button class="btn ghost" id="follow">${T('Still unclear')}</button><button class="btn green" id="close">${T('Satisfied, close')}</button>` : ''}</div>
+    ${commentsBlock('query', q.id)}</div>`,
+    bind(root) {
+      const on = (s, f) => { const e = $(s, root); if (e) e.onclick = f; };
+      on('#ans', () => openForm({ title: 'Answer query', fields: [{ k: 'answer', label: 'Answer', type: 'textarea', req: true }, { k: 'photos', label: 'Photos / sketch', type: 'photos' }], submit: 'Send answer', onSubmit: v => act('query_answer', { id, answer: v.answer, photos: v.photos }, 'Answer sent') }));
+      on('#close', () => act('query_close', { id }, 'Query closed'));
+      on('#follow', () => openForm({ title: 'Still unclear', fields: [{ k: 'note', label: 'What is still unclear', type: 'textarea', req: true }], submit: 'Send', onSubmit: v => act('query_close', { id, reopen: true, note: v.note }, 'Sent') }));
+    } };
+};
+
+/* ------------------------------------------------------------------ SUGGESTIONS */
+const SSTAT = { new: ['New', 'purple'], discuss: ['Discuss', 'amber'], accepted: ['Accepted', 'green'], rejected: ['Rejected', 'red'] };
+ROUTES.suggestions = () => {
+  const rows = newest((D().suggestions || []).filter(inSub)).map(s => itemRow('#suggestion/' + s.id, SSTAT[s.status][1], esc(U(s.by).name) + ' · ' + esc(T(ROLE[U(s.by).role] || '')), s.title, esc(SP(s.sub)) + ' · ' + esc(ago(s.createdAt)), tag(SSTAT[s.status][0], SSTAT[s.status][1])));
+  return { chips: true, html: listPage({ route: 'suggestions', title: 'Suggestions', sub: 'From the vastu consultant, builder or anyone. Owners decide.', add: `<button class="btn" id="news">+ ${T('Suggest')}</button>`, rows, empty: 'No suggestions yet.' }),
+    bind(root) { $('#news', root).onclick = () => suggestionForm(); } };
+};
+function suggestionForm(pre) {
+  openForm({ title: 'New suggestion', values: Object.assign({ sub: defSub() }, pre || {}), fields: [{ k: 'sub', label: 'For', type: 'select', options: subOptions(true) }, { k: 'title', label: 'Suggestion', req: true }, { k: 'body', label: 'Details / reason', type: 'textarea' }, { k: 'photos', label: 'Photos / sketch', type: 'photos' }],
+    submit: 'Send to owners', onSubmit: v => act('suggestion_create', v, 'Suggestion sent') });
+}
+ROUTES.suggestion = (id) => {
+  const s = (D().suggestions || []).find(x => x.id === id); if (!s) return notFound();
+  return { html: `<div class="stack">${header(s.title, tag(SSTAT[s.status][0], SSTAT[s.status][1]) + ' ' + tag(SP(s.sub)), esc(U(s.by).name) + ' · ' + esc(T(ROLE[U(s.by).role] || '')) + ' · ' + esc(ftime(s.createdAt)))}
+    <section class="card">${s.body ? `<p style="margin:0 0 8px">${esc(s.body)}</p>` : ''}${thumbs(s.photos)}</section>
+    ${s.decidedBy ? `<section class="card"><b>${esc(T(SSTAT[s.status][0]))}</b> ${T('by')} ${esc(U(s.decidedBy).name)} · ${esc(ftime(s.decidedAt))}${s.decisionNote ? `<p style="margin:6px 0 0">"${esc(s.decisionNote)}"</p>` : ''}</section>` : ''}
+    ${isOwner() && (s.status === 'new' || s.status === 'discuss') ? `<div class="btns"><button class="btn red" data-d="rejected">${T('Reject')}</button><button class="btn ghost" data-d="discuss">${T('Discuss')}</button><button class="btn green" data-d="accepted">${T('Accept')}</button></div>` : ''}
+    ${commentsBlock('suggestion', s.id)}</div>`,
+    bind(root) { $$('[data-d]', root).forEach(b => b.onclick = () => openForm({ title: T(SSTAT[b.dataset.d][0]), fields: [{ k: 'note', label: 'Note', type: 'textarea' }], submit: 'Save', onSubmit: v => act('suggestion_decide', { id, status: b.dataset.d, note: v.note }, 'Decision saved') })); } };
+};
+
+/* ------------------------------------------------------------------ EXTRA WORK */
+const XSTAT = { pending: ['Waiting for approval', 'amber'], approved: ['Approved – may start', 'green'], rejected: ['Rejected – do not start', 'red'] };
+ROUTES.extrawork = (id) => {
+  if (id) return extraDetail(id);
+  const rows = newest((D().extrawork || []).filter(inSub)).map(x => itemRow('#extrawork/' + x.id, XSTAT[x.status][1], esc(SP(x.sub)), x.title, T('Architect') + ': ' + esc(T(x.arch)) + ' · ' + T('Owner') + ': ' + esc(T(x.owner)) + ' · ' + esc(ago(x.createdAt)), tag(XSTAT[x.status][0], XSTAT[x.status][1])));
+  return { chips: true, html: listPage({ route: 'extrawork', title: 'Extra work', sub: 'Work not in the drawing or agreement. Locked until the architect and the approving owner both approve.',
+    add: ['builder', 'owner', 'architect'].includes(me().role) ? `<button class="btn redfill" id="newx">+ ${T('Flag extra work')}</button>` : '', rows, empty: 'No extra work flagged.' }),
+    bind(root) { const b = $('#newx', root); if (b) b.onclick = () => extraForm(); } };
+};
+function extraForm(pre) {
+  openForm({ title: 'Flag extra work', introTone: 'bad', intro: '<b>' + esc(T('Work not in the drawing or agreement.')) + '</b> ' + esc(T('It cannot start until the architect and the approving owner both say yes.')),
+    values: Object.assign({ sub: defSub() }, pre || {}),
+    fields: [{ k: 'sub', label: 'Where', type: 'select', options: subOptions(true) }, { k: 'title', label: 'What extra work', req: true }, { k: 'why', label: 'Why / who asked', type: 'textarea', req: true },
+      { k: 'days', label: 'Extra days', type: 'number', min: 0 }, { k: 'material', label: 'Extra material', placeholder: 'e.g. 6 bags cement, 90 kg steel' }, { k: 'photos', label: 'Photo or rough sketch', type: 'photos' },
+      { k: 'n', type: 'note', html: `1. ${esc(T('Architect (technical check)'))}<br>2. ${esc(T('Approving owner (final yes)'))}: <b>${esc(approver() ? U(approver()).name : T('To be decided'))}</b>` }],
+    submit: 'Send to architect & owner', submitTone: 'redfill', onSubmit: v => act('extra_create', v, 'Sent for approval') });
+}
+function extraDetail(id) {
+  const x = (D().extrawork || []).find(e => e.id === id); if (!x) return notFound();
+  const canArch = isRole('architect') && x.status === 'pending' && x.arch === 'pending';
+  const canOwn = isApprover() && x.status === 'pending' && x.arch === 'approved' && x.owner === 'pending';
+  const at = x.arch === 'approved' ? 'done' : x.arch === 'rejected' ? 'bad' : 'now', ot = x.owner === 'approved' ? 'done' : x.owner === 'rejected' ? 'bad' : x.arch === 'approved' ? 'now' : '';
+  return { html: `<div class="stack">${header(x.title, tag(XSTAT[x.status][0], XSTAT[x.status][1]) + ' ' + tag(SP(x.sub)), T('Extra work') + ' · ' + T('flagged by') + ' ' + esc(U(x.by).name) + ' · ' + esc(ago(x.createdAt)))}
+    ${x.status === 'pending' ? `<div class="alert bad"><b>${T('Locked.')}</b> ${T('Work must not start until both approve.')}</div>` : ''}
+    <section class="card">${thumbs(x.photos)}<div class="kv" style="margin-top:10px"><div style="grid-column:1/-1"><div class="k">${T('Why')}</div>${esc(x.why)}</div>
+      <div><div class="k">${T('Extra days')}</div><b>${esc(x.days || '—')}</b></div><div><div class="k">${T('Extra material')}</div><b>${esc(x.material || '—')}</b></div></div></section>
+    <section class="card"><h3 style="font-size:17px;margin-bottom:10px">${T('Approvals')}</h3><div class="timeline">
+      ${tl(at, `<b>1. ${T('Architect')}:</b> ${esc(T(x.arch))}${x.archBy ? ' · ' + esc(U(x.archBy).name) + ' · ' + esc(ftime(x.archAt)) : ''}${x.archNote ? `<br>"${esc(x.archNote)}"` : ''}`)}
+      ${tl(ot, `<b>2. ${T('Approving owner')}:</b> ${esc(T(x.owner))}${x.ownerBy ? ' · ' + esc(U(x.ownerBy).name) + ' · ' + esc(ftime(x.ownerAt)) : ' · ' + esc(approver() ? U(approver()).name : T('To be decided'))}${x.ownerNote ? `<br>"${esc(x.ownerNote)}"` : ''}`)}
+    </div></section>
+    ${canArch || canOwn ? `<div class="btns"><button class="btn red" data-x="rejected">${T('Reject')}</button><button class="btn green" data-x="approved">${T('Approve')}</button></div>` : ''}
+    ${commentsBlock('extrawork', x.id)}</div>`,
+    bind(root) { $$('[data-x]', root).forEach(b => b.onclick = () => { const dec = b.dataset.x;
+      openForm({ title: dec === 'approved' ? 'Approve extra work' : 'Reject extra work', fields: [{ k: 'note', label: dec === 'approved' ? (canArch ? 'Technical remark' : 'Remark (optional)') : 'Reason (required)', type: 'textarea', req: dec !== 'approved' }],
+        submit: dec === 'approved' ? 'Approve' : 'Reject', submitTone: dec === 'approved' ? 'green' : 'redfill', onSubmit: v => act('extra_decide', { id, decision: dec, note: v.note }, 'Saved') }); }); } };
+}
+
+/* ------------------------------------------------------------------ CHANGE REGISTER */
+const CSTAT = { pending: ['Waiting for approving owner', 'amber'], approved: ['Approved', 'green'], rejected: ['Rejected', 'red'] };
+ROUTES.changes = () => {
+  const rows = newest((D().changes || []).filter(inSub)).map(c => itemRow('#change/' + c.id, CSTAT[c.status][1], esc(SP(c.sub)) + ' · ' + T('asked by') + ' ' + esc(c.askedBy), c.title, (c.days ? '+' + esc(c.days) + ' ' + T('days') + ' · ' : '') + esc(ago(c.createdAt)), tag(CSTAT[c.status][0], CSTAT[c.status][1])));
+  return { chips: true, html: listPage({ route: 'changes', title: 'Change register', sub: 'Any change after a drawing is approved, with time impact. The approving owner decides before work starts.', add: `<button class="btn" id="newc">+ ${T('Request change')}</button>`, rows, empty: 'No changes yet.' }),
+    bind(root) { $('#newc', root).onclick = () => changeForm(); } };
+};
+function changeForm(pre) {
+  openForm({ title: 'Request change', values: Object.assign({ sub: defSub(), askedBy: me().name }, pre || {}), fields: [{ k: 'sub', label: 'Where', type: 'select', options: subOptions(true) }, { k: 'title', label: 'What changes', req: true }, { k: 'why', label: 'Why', type: 'textarea' }, { k: 'askedBy', label: 'Asked by' }, { k: 'days', label: 'Extra days', type: 'number', min: 0 }],
+    submit: 'Send for approval', onSubmit: v => act('change_create', v, 'Change sent for approval') });
+}
+ROUTES.change = (id) => {
+  const c = (D().changes || []).find(x => x.id === id); if (!c) return notFound();
+  return { html: `<div class="stack">${header(c.title, tag(CSTAT[c.status][0], CSTAT[c.status][1]) + ' ' + tag(SP(c.sub)), T('Change') + ' · ' + esc(ftime(c.createdAt)))}
+    <section class="card"><div class="kv"><div><div class="k">${T('Asked by')}</div>${esc(c.askedBy)}</div><div><div class="k">${T('Extra days')}</div>${esc(c.days || '0')}</div><div style="grid-column:1/-1"><div class="k">${T('Why')}</div>${esc(c.why || '—')}</div></div></section>
+    ${c.decidedBy ? `<section class="card"><b>${esc(T(c.status))}</b> ${T('by')} ${esc(U(c.decidedBy).name)} · ${esc(ftime(c.decidedAt))}${c.decisionNote ? `<p style="margin:6px 0 0">"${esc(c.decisionNote)}"</p>` : ''}</section>` : ''}
+    ${isApprover() && c.status === 'pending' ? `<div class="btns"><button class="btn red" data-c="rejected">${T('Reject')}</button><button class="btn green" data-c="approved">${T('Approve')}</button></div>` : ''}
+    ${commentsBlock('change', c.id)}</div>`,
+    bind(root) { $$('[data-c]', root).forEach(b => b.onclick = () => openForm({ title: b.dataset.c === 'approved' ? 'Approve change' : 'Reject change', fields: [{ k: 'note', label: 'Note', type: 'textarea', req: b.dataset.c !== 'approved' }], onSubmit: v => act('change_decide', { id, status: b.dataset.c, note: v.note }, 'Saved') })); } };
+};
+
+/* ------------------------------------------------------------------ DAILY REPORTS */
+const WORKER_TYPES = ['Mason', 'Helper', 'Carpenter', 'Bar bender', 'Plumber', 'Electrician', 'Painter', 'Other'];
+ROUTES.reports = () => {
+  const list = (D().reports || []).slice().sort((a, b) => b.date.localeCompare(a.date));
+  const todayRep = list.find(r => r.date === localDate());
+  const rows = list.map(r => { const w = Object.values(r.workers || {}).reduce((s, n) => s + (Number(n) || 0), 0);
+    const tasks = (r.tasks || []).filter(t => S.sub === 'all' || t.sub === S.sub);
+    if (S.sub !== 'all' && !tasks.length) return '';
+    return itemRow('#report/' + r.date, r.eveningAt ? 'green' : 'amber', esc(fdate(r.date)), tasks.map(t => t.text).slice(0, 2).join(' · ') || T('Report'), w + ' ' + T('workers') + ' · ' + (r.photos || []).length + ' ' + T('photos') + (r.attention ? ' · ⚠ ' + esc(r.attention) : ''), r.eveningAt ? '' : tag('Morning only', 'amber')); }).filter(Boolean);
+  return { chips: true, html: listPage({ route: 'reports', title: 'Daily site reports', sub: 'Filed by the builder: morning plan and evening update',
+    add: `<div class="btns">${isRole('builder') || isOwner() ? `<button class="btn gold" data-go="report/${localDate()}">${todayRep ? T("Update today's report") : T("File today's report")}</button>` : ''}<button class="btn ghost" data-go="progress">${T('Progress report')}</button></div>`, rows, empty: 'No reports yet.' }) };
+};
+ROUTES.report = (date) => {
+  date = /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : localDate();
+  const r = (D().reports || []).find(x => x.date === date);
+  const canEdit = (isRole('builder') || isOwner()) && daysSince(date) < 3;
+  const w = r ? Object.entries(r.workers || {}).filter(([, n]) => Number(n) > 0) : [];
+  const total = w.reduce((s, [, n]) => s + Number(n), 0);
+  const tStat = { done: ['Done', 'green'], half: ['Half', 'amber'], not: ['Not done', 'red'], '': ['Planned', 'gray'] };
+  return { html: `<div class="stack">${header(T('Site report') + ' · ' + fdate(date), r ? (r.eveningAt ? tag('Evening filed', 'green') : tag('Morning plan only', 'amber')) : tag('Not filed', 'red'), r && r.by ? T('by') + ' ' + esc(U(r.by).name) : '')}
+    ${canEdit ? `<div class="tabs"><a href="#" id="morning" class="${r && r.morningAt ? '' : 'on'}">${T('Morning plan')}${r && r.morningAt ? ' ✓' : ''}</a><a href="#" id="evening" class="${r && r.morningAt ? 'on' : ''}">${T('Evening update')}${r && r.eveningAt ? ' ✓' : ''}</a></div>` : ''}
+    ${!r ? `<div class="empty">${T('No report for this day.')}</div>` : `
+    <section class="card"><h3 style="font-size:17px;margin-bottom:8px">${T('Workers on site')}: ${total}</h3>
+      <div class="grid3">${w.map(([k, n]) => `<div class="stat"><b>${esc(n)}</b><span>${esc(T(k))}</span></div>`).join('')}</div>
+      ${(r.subconsOnSite || []).length ? `<div class="sub" style="margin-top:8px">${T('Sub-contractors on site')}: ${(r.subconsOnSite || []).map(subconName).map(esc).join(', ')}</div>` : ''}</section>
+    <section class="card"><h3 style="font-size:17px;margin-bottom:4px">${T("Today's tasks")}</h3>${(r.tasks || []).map(t => `<div class="row"><span class="grow"><b>${esc(SP(t.sub))}</b> · ${esc(t.text)}</span>${tag(tStat[t.status || ''][0], tStat[t.status || ''][1])}</div>`).join('') || `<div class="sub">—</div>`}</section>
+    ${r.achieved || r.pending || r.attention ? `<section class="card stack" style="gap:8px">${r.achieved ? `<div><div class="sub">${T('Achieved')}</div>${esc(r.achieved)}</div>` : ''}${r.pending ? `<div><div class="sub">${T('Pending work')}</div>${esc(r.pending)}</div>` : ''}${r.attention ? `<div class="alert warn"><b>${T('Needs attention')}:</b> ${esc(r.attention)}</div>` : ''}</section>` : ''}
+    ${(r.used || []).length ? `<section class="card"><h3 style="font-size:17px;margin-bottom:4px">${T('Material used today')}</h3>${r.used.map(u => `<div class="row"><span class="grow">${esc(MAT(u.material).name)} · ${esc(SP(u.sub))}</span><b>${esc(u.qty)} ${esc(MAT(u.material).unit)}</b></div>`).join('')}</section>` : ''}
+    ${(r.photos || []).length ? `<section class="card"><h3 style="font-size:17px;margin-bottom:8px">${T('Site photos')}</h3>${thumbs(r.photos)}</section>` : ''}
+    ${commentsBlock('report', r.date)}`}</div>`,
+    bind(root) {
+      const m = $('#morning', root), e = $('#evening', root);
+      if (m) m.onclick = ev => { ev.preventDefault(); morningForm(date, r); };
+      if (e) e.onclick = ev => { ev.preventDefault(); eveningForm(date, r); };
+    } };
+};
+function morningForm(date, r) {
+  const subs = (D().subcons || []);
+  openForm({ title: 'Morning plan', values: { tasks: r ? r.tasks : [], subconsOnSite: r ? r.subconsOnSite : [] },
+    fields: WORKER_TYPES.map(k => ({ k: 'w_' + k, label: k, type: 'number', min: 0 })).concat([
+      ...(subs.length ? [{ k: 'subconsOnSite', label: 'Sub-contractors on site today', type: 'multi', options: subs.map(s => [s.id, s.trade + ' · ' + s.name]) }] : []),
+      { k: 'tasks', label: "Today's tasks", type: 'lines', addLabel: 'Add task',
+        line: t => `<select class="in" style="flex:0 0 38%">${subOptions(true).map(o => `<option value="${esc(o[0])}"${o[0] === (t.sub || defSub()) ? ' selected' : ''}>${esc(T(o[1]))}</option>`).join('')}</select><input class="in" placeholder="${esc(T('Task'))}" value="${esc(t.text || '')}">`,
+        read: l => { const [s, i] = $$('select,input', l); return i.value.trim() ? { sub: s.value, text: i.value.trim(), status: '' } : null; } }]),
+    onOpen(root) { WORKER_TYPES.forEach(k => { const el = $('#f_w_' + k, root); if (el && r && r.workers) el.value = r.workers[k] || ''; }); $$('.grid-w', root); },
+    submit: 'Save morning plan', onSubmit: v => {
+      const workers = {}; WORKER_TYPES.forEach(k => { if (Number(v['w_' + k]) > 0) workers[k] = Number(v['w_' + k]); });
+      return act('report_save', { date, part: 'morning', workers, tasks: v.tasks, subconsOnSite: v.subconsOnSite || [] }, 'Morning plan saved');
+    } });
+}
+function eveningForm(date, r) {
+  const tasks = r && r.tasks && r.tasks.length ? r.tasks : [];
+  openForm({ title: 'Evening update', intro: tasks.length ? '' : esc(T('No morning plan yet. You can still file the evening update.')),
+    values: { used: r ? r.used : [], achieved: r ? r.achieved : '', pending: r ? r.pending : '', attention: r ? r.attention : '' },
+    fields: tasks.map((t, i) => ({ k: 't' + i, label: SP(t.sub) + ' · ' + t.text, type: 'seg', options: [['done', 'Done'], ['half', 'Half'], ['not', 'Not done']] })).concat([
+      { k: 'achieved', label: 'Achieved today', type: 'textarea' }, { k: 'pending', label: 'Pending work', type: 'textarea' }, { k: 'attention', label: 'Needs attention', type: 'textarea' },
+      { k: 'used', label: 'Material used today', type: 'lines', startEmpty: true, addLabel: 'Add material used',
+        line: u => `<select class="in" style="flex:0 0 34%">${(D().materials || []).map(m => `<option value="${m.id}"${m.id === u.material ? ' selected' : ''}>${esc(m.name)} (${esc(m.unit)})</option>`).join('')}</select><input class="in" type="number" inputmode="decimal" min="0" placeholder="${esc(T('Qty'))}" value="${esc(u.qty || '')}" style="flex:0 0 22%"><select class="in">${subOptions(true).map(o => `<option value="${esc(o[0])}"${o[0] === (u.sub || '') ? ' selected' : ''}>${esc(T(o[1]))}</option>`).join('')}</select>`,
+        read: l => { const [m, q, s] = $$('select,input', l); return Number(q.value) > 0 ? { material: m.value, qty: Number(q.value), sub: s.value } : null; } },
+      { k: 'photos', label: 'Site photos', type: 'photos' }]),
+    values2: null,
+    onOpen(root) { tasks.forEach((t, i) => { const b = $(`#f_t${i} button[data-v="${t.status}"]`, root); if (b) b.click(); }); },
+    submit: 'Submit evening report', onSubmit: v => {
+      const t2 = tasks.map((t, i) => Object.assign({}, t, { status: v['t' + i] || t.status || '' }));
+      return act('report_save', { date, part: 'evening', tasks: t2, achieved: v.achieved, pending: v.pending, attention: v.attention, used: v.used, photos: v.photos }, 'Evening report submitted');
+    } });
+}
+
+/* ------------------------------------------------------------------ MATERIALS */
+ROUTES.materials = (arg) => {
+  const tab = (arg || '').replace('~', '') || 'stock';
+  let body = '';
+  const mats = (D().materials || []).slice().sort((a, b) => a.sort - b.sort);
+  if (tab === 'stock') {
+    const cards = mats.map(m => { const s = stockFor(m.id); if (!s.inn && !s.used) return '';
+      const parts = (D().subprojects || []).map((sp, k) => [sp.name, s.bySub[sp.id] || 0, ['#1D2433', '#F2B233', '#94A3B8', '#15803D', '#7C3AED'][k % 5]]).filter(x => x[1] > 0);
+      return `<section class="card"><div style="display:flex;justify-content:space-between;align-items:baseline"><b>${esc(m.name)}</b><span class="sub">${T('unit')}: ${esc(m.unit)}</span></div>
+        <div style="display:flex;gap:14px;flex-wrap:wrap;margin:4px 0 6px;font-size:15px"><span>${T('In')} <b>${fmtN(s.inn)}</b></span><span>${T('Used')} <b>${fmtN(s.used)}</b></span><span>${T('Left')} <b style="color:${s.left < 0 ? 'var(--red)' : 'var(--green)'}">${fmtN(s.left)}</b></span></div>
+        ${s.inn ? `<div class="meter">${parts.map(([, q, c]) => `<span style="width:${Math.min(100, q / s.inn * 100)}%;background:${c}"></span>`).join('')}</div><div class="sub" style="margin-top:4px">${parts.map(([n, q]) => esc(n) + ': ' + fmtN(q)).join(' · ') || T('No usage recorded yet')}</div>` : ''}</section>`; }).filter(Boolean);
+    body = cards.length ? cards.join('') : `<div class="card empty">${T('No deliveries yet.')}</div>`;
+    body = `<div class="sub">${T('Received in bulk or direct, minus what the builder reports as used. Each material keeps its own unit.')}</div>` + body;
+  } else if (tab === 'deliveries') {
+    const list = newest((D().deliveries || []).filter(x => S.sub === 'all' || x.mode === 'bulk' || x.sub === S.sub));
+    body = `<section class="card">${list.map(x => { const m = MAT(x.material);
+      const st = !x.onList ? (x.decision === 'pending' ? tag('Not on list – waiting', 'red') : x.decision === 'allowed' ? tag('Allowed once', 'amber') : tag('Rejected', 'red')) : '';
+      return itemRow('#delivery/' + x.id, x.onList ? 'green' : 'red', esc(fdate(x.date)) + ' · ' + (x.mode === 'bulk' ? T('Bulk – common stock') : esc(SP(x.sub))), m.name + ' · ' + x.make + (x.grade ? ' ' + x.grade : ''), '<b>' + esc(fmtN(x.qty)) + ' ' + esc(x.unit) + '</b>' + (x.expiry ? ' · ' + T('expiry') + ' ' + esc(fdate(x.expiry)) : '') + (x.supplier ? ' · ' + esc(x.supplier) : ''), st); }).join('') || `<div class="empty">${T('No deliveries yet.')}</div>`}</section>`;
+  } else {
+    const list = (D().usage || []).filter(inSub).slice().sort((a, b) => b.date.localeCompare(a.date));
+    body = `<section class="card">${list.map(u => `<div class="row"><span class="grow"><span class="t">${esc(MAT(u.material).name)} · ${esc(SP(u.sub))}</span><span class="s" style="display:block">${esc(fdate(u.date))} · ${esc(U(u.by).name)}${u.note ? ' · ' + esc(T(u.note)) : ''}</span></span><b>${esc(fmtN(u.qty))} ${esc(MAT(u.material).unit)}</b></div>`).join('') || `<div class="empty">${T('No usage recorded yet.')}</div>`}</section>`;
+  }
+  const canAdd = isRole('builder') || isOwner();
+  return { chips: true, html: `<div class="stack"><div class="page-head"><h1>${T('Materials')}</h1>${canAdd ? `<div class="btns"><button class="btn" id="newdel">+ ${T('New delivery')}</button><button class="btn ghost" id="newuse">${T('Record usage')}</button></div>` : ''}</div>
+    <div class="tabs">${[['stock', 'Stock'], ['deliveries', 'Deliveries'], ['used', 'Used']].map(([k, l]) => `<a href="#materials${k === 'stock' ? '' : '/~' + k}" class="${tab === k ? 'on' : ''}">${T(l)}</a>`).join('')}</div>
+    ${body}<a class="card" href="#approved" style="display:flex;justify-content:space-between;text-decoration:none"><span><b>${T('Approved materials list')}</b><br><span class="sub">${T('Makes and grades the owners allow')}</span></span><span style="font-size:22px">›</span></a></div>`,
+    bind(root) { const a = $('#newdel', root), b = $('#newuse', root); if (a) a.onclick = deliveryForm; if (b) b.onclick = usageForm; } };
+};
+const fmtN = n => { const x = Number(n || 0); return x.toLocaleString('en-IN', { maximumFractionDigits: 2 }); };
+function deliveryForm() {
+  const mats = (D().materials || []).slice().sort((a, b) => a.sort - b.sort);
+  const m0 = mats[0] || {};
+  const makeList = m => (m.makes || []).map(x => x.make).filter((x, i, a) => a.indexOf(x) === i);
+  const gradeList = m => (m.makes || []).map(x => x.grade).filter(Boolean).filter((x, i, a) => a.indexOf(x) === i);
+  const mOf = v => mats.find(m => m.id === v.material) || m0;
+  openForm({ title: 'New delivery', values: { material: m0.id, mode: 'bulk', sub: defSub(), date: localDate() },
+    fields: [
+      { k: 'material', label: 'Material', type: 'seg', options: mats.map(m => [m.id, m.name]), onChange: (v, root) => updateMakeHints(v, root) },
+      { k: 'mode', label: 'Delivered for', type: 'seg', options: [['bulk', 'Bulk – common stock'], ['direct', 'One home / lawn']] },
+      { k: 'sub', label: 'Which', type: 'select', options: subOptions(false), show: v => v.mode === 'direct' },
+      { k: 'date', label: 'Date', type: 'date', req: true },
+      { k: 'make', label: 'Make', list: makeList(m0), show: v => true, help: '' },
+      { k: 'grade', label: 'Grade', list: gradeList(m0) },
+      { k: 'qty', label: 'Quantity', type: 'number', req: true, min: 0, step: 'any' },
+      { k: 'expiry', label: 'Expiry date', type: 'date', show: v => !!mOf(v).needExpiry },
+      { k: 'supplier', label: 'Supplier' },
+      { k: 'files', label: 'Purchase bill & photos', type: 'files' },
+      { k: 'n', type: 'note', label: ' ' }],
+    onOpen(root) { updateMakeHints({ material: m0.id }, root); },
+    submit: 'Save delivery', onSubmit: async v => {
+      const m = mOf(v);
+      if (m.needMake && !v.make) { toast(T('Make') + ': ' + T('required')); throw new Error('x'); }
+      if (m.needGrade && !v.grade) { toast(T('Grade') + ': ' + T('required')); throw new Error('x'); }
+      if (m.needExpiry && !v.expiry) { toast(T('Expiry date') + ': ' + T('required')); throw new Error('x'); }
+      const r = await act('delivery_create', v);
+      toast(r.onList ? T('Delivery saved') : T('Saved. Not on approved list – owners are asked to decide.'), 4000);
+    } });
+  function updateMakeHints(v, root) {
+    const m = mOf(v);
+    const lab = (k, txt, req) => { const l = $(`.field[data-k="${k}"] label`, root); if (l) l.innerHTML = esc(T(txt)) + (req ? ' <span class="req">*</span>' : ''); };
+    lab('make', 'Make', m.needMake); lab('grade', 'Grade', m.needGrade); lab('expiry', 'Expiry date', m.needExpiry); lab('qty', T('Quantity') + ' (' + m.unit + ')', true);
+    const dl = $('#f_make_l', root); if (dl) dl.innerHTML = makeList(m).map(x => `<option value="${esc(x)}">`).join('');
+    const gl = $('#f_grade_l', root); if (gl) gl.innerHTML = gradeList(m).map(x => `<option value="${esc(x)}">`).join('');
+    const list = (m.makes || []).map(x => x.make + (x.grade ? ' ' + x.grade : ''));
+    const nn = $('.field[data-k="n"] .alert', root);
+    if (nn) nn.innerHTML = list.length ? esc(T('Approved for')) + ' ' + esc(m.name) + ': <b>' + list.map(esc).join(', ') + '</b>. ' + esc(T('Anything else is flagged red for the owners.')) : esc(T('No approved list set for this material yet.'));
+  }
+}
+function usageForm() {
+  openForm({ title: 'Record usage', values: { date: localDate(), sub: defSub() }, fields: [{ k: 'material', label: 'Material', type: 'select', options: (D().materials || []).map(m => [m.id, m.name + ' (' + m.unit + ')']) }, { k: 'qty', label: 'Quantity', type: 'number', req: true, step: 'any' }, { k: 'sub', label: 'Used for', type: 'select', options: subOptions(true) }, { k: 'date', label: 'Date', type: 'date' }, { k: 'note', label: 'Note' }],
+    submit: 'Save', onSubmit: v => act('usage_create', v, 'Usage saved') });
+}
+ROUTES.delivery = (id) => {
+  const x = (D().deliveries || []).find(d => d.id === id); if (!x) return notFound();
+  const m = MAT(x.material);
+  return { html: `<div class="stack">${header(m.name + ' · ' + x.make + (x.grade ? ' ' + x.grade : ''), (x.onList ? tag('On approved list', 'green') : x.decision === 'pending' ? tag('Not on approved list', 'red') : tag(x.decision === 'allowed' ? 'Allowed once' : 'Rejected', x.decision === 'allowed' ? 'amber' : 'red')) + ' ' + tag(x.mode === 'bulk' ? 'Bulk – common stock' : SP(x.sub)), T('Delivery') + ' · ' + esc(fdate(x.date)))}
+    <section class="card"><div class="kv"><div><div class="k">${T('Quantity')}</div><b>${esc(fmtN(x.qty))} ${esc(x.unit)}</b></div><div><div class="k">${T('Supplier')}</div>${esc(x.supplier || '—')}</div>
+      ${x.expiry ? `<div><div class="k">${T('Expiry date')}</div><b>${esc(fdate(x.expiry))}</b> (${daysTo(x.expiry)} ${T('days')})</div>` : ''}<div><div class="k">${T('Entered by')}</div>${esc(U(x.by).name)}</div></div>
+      <div style="margin-top:10px">${thumbs(x.files)}</div></section>
+    ${x.decidedBy ? `<section class="card">${esc(T(x.decision === 'allowed' ? 'Allowed once' : 'Rejected'))} ${T('by')} ${esc(U(x.decidedBy).name)}${x.decisionNote ? ': "' + esc(x.decisionNote) + '"' : ''}</section>` : ''}
+    ${isOwner() && x.decision === 'pending' ? `<div class="alert bad">${T('This make is not on your approved list.')}</div><div class="btns"><button class="btn red" data-dd="rejected">${T('Reject')}</button><button class="btn green" data-dd="allowed">${T('Allow once')}</button></div>` : ''}
+    ${commentsBlock('delivery', x.id)}</div>`,
+    bind(root) { $$('[data-dd]', root).forEach(b => b.onclick = () => openForm({ title: b.dataset.dd === 'allowed' ? 'Allow once' : 'Reject material', fields: [{ k: 'note', label: 'Note to builder', type: 'textarea' }], onSubmit: v => act('delivery_decide', { id, decision: b.dataset.dd, note: v.note }, 'Saved') })); } };
+};
+ROUTES.approved = () => {
+  const mats = (D().materials || []).slice().sort((a, b) => a.sort - b.sort);
+  const off = (D().deliveries || []).filter(x => !x.onList && x.decision === 'pending');
+  return { html: `<div class="stack"><div class="page-head"><div><h1>${T('Approved materials')}</h1><div class="sub">${T('The builder can only pick makes from this list. Anything else is flagged red and needs owner approval.')}</div></div>${isOwner() ? `<button class="btn" id="addm">+ ${T('Add material')}</button>` : ''}</div>
+    ${off.map(x => `<a class="alert bad" style="display:block;text-decoration:none;color:inherit" href="#delivery/${x.id}"><b>${T('Not on list · waiting for owner')}</b><br>${esc(MAT(x.material).name)}: ${esc(x.make)} ${esc(x.grade)}, ${esc(fmtN(x.qty))} ${esc(x.unit)} · ${esc(fdate(x.date))}</a>`).join('')}
+    ${mats.map(m => `<section class="card"><div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px"><b>${esc(m.name)}</b><span class="sub">${esc(m.unit)}${m.needExpiry ? ' · ' + T('expiry required') : ''}</span></div>
+      <div class="seg" style="margin-top:6px">${(m.makes || []).map(x => `<span class="tag t-green" style="font-weight:500">${esc(x.make)}${x.grade ? ' · ' + esc(x.grade) : ''}</span>`).join('') || `<span class="sub">${T('No list yet: any make accepted')}</span>`}</div>
+      ${isOwner() ? `<button class="btn ghost small" style="margin-top:8px" data-edit="${m.id}">${T('Edit')}</button>` : ''}</section>`).join('')}</div>`,
+    bind(root) {
+      const form = m => openForm({ title: m ? T('Edit') + ' ' + m.name : 'Add material', values: m ? { name: m.name, unit: m.unit, needMake: m.needMake, needGrade: m.needGrade, needExpiry: m.needExpiry, makes: m.makes } : { needMake: true },
+        fields: [{ k: 'name', label: 'Material', req: true }, { k: 'unit', label: 'Unit', req: true, list: ['bags', 'kg', 'ton', 'nos', 'cft', 'brass', 'sq ft', 'boxes', 'litres', 'm', 'coils'] },
+          { k: 'makes', label: 'Approved makes & grades', type: 'lines', addLabel: 'Add make', line: x => `<input class="in" placeholder="${esc(T('Make'))}" value="${esc(x.make || '')}"><input class="in" placeholder="${esc(T('Grade (optional)'))}" value="${esc(x.grade || '')}">`, read: l => { const [a, b] = $$('input', l); return a.value.trim() ? { make: a.value.trim(), grade: b.value.trim() } : null; } },
+          { k: 'needMake', type: 'check', checkLabel: 'Make is required' }, { k: 'needGrade', type: 'check', checkLabel: 'Grade is required' }, { k: 'needExpiry', type: 'check', checkLabel: 'Expiry date is required' }],
+        onSubmit: v => act('material_save', Object.assign(v, { id: m ? m.id : '' }), 'Saved') });
+      const a = $('#addm', root); if (a) a.onclick = () => form(null);
+      $$('[data-edit]', root).forEach(b => b.onclick = () => form((D().materials || []).find(x => x.id === b.dataset.edit)));
+    } };
+};
+
+/* ------------------------------------------------------------------ MESSAGES */
+ROUTES.chat = (id) => {
+  const chans = (D().channels || []).filter(c => !(c.members || []).length || c.members.includes(me().id) || isOwner());
+  if (!id) {
+    const seen = store.get('seen', {});
+    return { html: `<div class="stack"><div class="page-head"><div><h1>${T('Messages')}</h1><div class="sub">${T('Every message stays on record. Keep private family talk on WhatsApp.')}</div></div>${isOwner() ? `<button class="btn" id="newch">+ ${T('New conversation')}</button>` : ''}</div>
+      <section class="card">${chans.map(c => { const ms = (D().messages || []).filter(m => m.channel === c.id); const last = ms[ms.length - 1];
+        const un = ms.filter(m => m.by !== me().id && m.createdAt > (seen[c.id] || '')).length;
+        return `<a class="row" href="#chat/${c.id}"><span class="avatar" style="background:#E2DED5">${esc(c.name.charAt(0))}</span><span class="grow"><span class="t" style="display:block">${esc(c.name)}</span><span class="s">${last ? esc(U(last.by).name) + ': ' + esc((last.text || T('Photo')).slice(0, 70)) : T('No messages yet')}</span></span>${un ? `<span class="tag t-orange">${un}</span>` : last ? `<span class="sub">${esc(ago(last.createdAt))}</span>` : ''}</a>`; }).join('')}</section></div>`,
+      bind(root) { const b = $('#newch', root); if (b) b.onclick = () => openForm({ title: 'New conversation', fields: [{ k: 'name', label: 'Name', req: true, placeholder: 'e.g. Architect + Builder' }, { k: 'members', label: 'Members (owners are always included)', type: 'multi', options: peopleOptions(u => u.role !== 'owner') }], onSubmit: v => act('channel_create', v, 'Created') }); } };
+  }
+  const c = chans.find(x => x.id === id); if (!c) return notFound();
+  const seen = store.get('seen', {}); seen[c.id] = new Date().toISOString(); store.set('seen', seen);
+  const ms = (D().messages || []).filter(m => m.channel === c.id);
+  const members = (c.members || []).length ? c.members.concat((D().users || []).filter(u => u.role === 'owner').map(u => u.id)).filter((x, i, a) => a.indexOf(x) === i).length : (D().users || []).filter(u => u.active).length;
+  return { html: `<div class="stack" style="gap:8px"><div class="page-head" style="margin:0"><div><a href="#chat" class="sub">‹ ${T('Messages')}</a><h1 style="font-size:21px">${esc(c.name)}</h1><div class="sub">${members} ${T('people')}</div></div></div>
+    <div class="chat">${ms.map(m => `<div class="bub ${m.by === me().id ? 'me' : ''}">${m.by !== me().id ? `<div class="who">${esc(U(m.by).name)}</div>` : ''}${esc(m.text)}${thumbs(m.photos)}
+      <div class="when">${esc(ftime(m.createdAt))} · <a href="#" data-issue="${m.id}">${T('Turn into issue')}</a> · <a href="${waLink(U(m.by).name + ': ' + m.text)}" target="_blank" rel="noopener">WhatsApp</a></div></div>`).join('') || `<div class="empty">${T('Start the conversation.')}</div>`}</div>
+    <form class="composer" id="send"><button type="button" class="mic" id="att" aria-label="${esc(T('Add photo'))}" style="background:#E2DED5">${ic('cam', 20)}</button><input type="file" id="attf" accept="image/*" multiple hidden>
+      <textarea class="in" id="msg" rows="1" placeholder="${esc(T('Message…'))}"></textarea>${micButton('msg')}<button class="mic" type="submit" aria-label="${esc(T('Send'))}" style="background:var(--ink);color:#fff">${ic('send', 20)}</button></form><div id="attprev" class="thumbs"></div></div>`,
+    bind(root) {
+      let pics = [];
+      $('#att', root).onclick = () => $('#attf', root).click();
+      $('#attf', root).onchange = async e => { for (const f of Array.from(e.target.files)) { try { pics.push(await compressImage(f)); } catch (er) { toast(er.message); } } $('#attprev', root).innerHTML = pics.map(p => `<span class="ph"><img src="${p.preview}" alt=""></span>`).join(''); };
+      $('#send', root).onsubmit = async e => { e.preventDefault(); const t = $('#msg', root).value.trim(); if (!t && !pics.length) return;
+        try { await api('message_send', { channel: c.id, text: t, photos: pics.map(p => ({ name: p.name, type: p.type, data: p.data })) }); pics = []; render(); window.scrollTo(0, document.body.scrollHeight); } catch (er) { toast(er.message); } };
+      $$('[data-issue]', root).forEach(a => a.onclick = ev => { ev.preventDefault(); const m = ms.find(x => x.id === a.dataset.issue); issueForm({ title: (m.text || '').slice(0, 150), body: U(m.by).name + ': ' + m.text }); });
+      setTimeout(() => window.scrollTo(0, document.body.scrollHeight), 30);
+    } };
+};
+
+/* ------------------------------------------------------------------ CONTACTS */
+ROUTES.contacts = () => {
+  const users = (D().users || []).filter(u => u.active || isOwner());
+  const group = (title, list) => list.length ? `<div class="sub" style="font-weight:700;margin:6px 2px 2px">${esc(T(title)).toUpperCase()}</div><section class="card">${list.map(u => `<div class="row"><span class="avatar" style="background:${u.role === 'owner' ? 'var(--gold)' : '#E2DED5'}">${esc((u.name || '?').charAt(0))}</span>
+    <span class="grow"><span class="t" style="display:block">${esc(u.name)}${!u.active ? ' ' + tag('inactive', 'gray') : ''}${approver() === u.id ? ' ' + tag('Approving owner', 'amber') : ''}</span><span class="s">${esc(T(ROLE[u.role]))}${u.title ? ' · ' + esc(u.title) : ''}${(u.homes || []).length ? ' · ' + u.homes.map(SP).map(esc).join(', ') : ''}</span>
+    ${u.phone ? `<br><a class="s" href="tel:${esc(u.phone)}">${esc(u.phone)}</a>` : ''}${u.email ? ` <span class="s">· ${esc(u.email)}</span>` : ''}</span>${isOwner() ? `<button class="btn ghost small" data-u="${u.id}">${T('Edit')}</button>` : ''}</div>`).join('')}</section>` : '';
+  const subs = D().subcons || [];
+  return { html: `<div class="stack"><div class="page-head"><h1>${T('Parties & contacts')}</h1>${isOwner() ? `<button class="btn" id="addu">+ ${T('Add person')}</button>` : ''}</div>
+    ${group('Owners', users.filter(u => u.role === 'owner'))}${group('Parties', users.filter(u => ['architect', 'builder', 'vastu'].includes(u.role)))}${group('Others', users.filter(u => u.role === 'other'))}
+    <div style="display:flex;justify-content:space-between;align-items:center;margin:6px 2px 2px"><span class="sub" style="font-weight:700">${T('SUB-CONTRACTORS · added by builder')}</span>${isRole('builder') || isOwner() ? `<button class="btn ghost small" id="adds">+ ${T('Add')}</button>` : ''}</div>
+    <section class="card">${subs.map(s => `<div class="row"><span class="grow"><b>${esc(s.trade)}</b> · ${esc(s.name)}${s.phone ? ` · <a href="tel:${esc(s.phone)}">${esc(s.phone)}</a>` : ''}<br><span class="s">${(s.subs || []).length ? s.subs.map(SP).map(esc).join(', ') : T('Whole project')} · ${T('added by')} ${esc(U(s.addedBy).name)}</span></span>${isRole('builder') || isOwner() ? `<button class="btn ghost small" data-s="${s.id}">${T('Edit')}</button>` : ''}</div>`).join('') || `<div class="empty">${T('No sub-contractors added yet.')}</div>`}</section></div>`,
+    bind(root) {
+      const uform = u => openForm({ title: u ? T('Edit') + ' ' + u.name : 'Add person', values: u ? Object.assign({}, u, { active: u.active !== false }) : { role: 'other', active: true },
+        intro: u ? '' : esc(T('They get an email invite and log in with a code sent to this email.')),
+        fields: [{ k: 'name', label: 'Name', req: true }, { k: 'email', label: 'Email', type: 'email', req: true }, { k: 'role', label: 'Role', type: 'seg', options: Object.entries(ROLE) },
+          { k: 'title', label: 'Title / firm', placeholder: 'e.g. Plumber, Interior designer' }, { k: 'phone', label: 'Phone', type: 'tel' },
+          { k: 'homes', label: 'Homes / lawn', type: 'multi', options: subOptions(false) }, { k: 'active', type: 'check', checkLabel: 'Can log in (active)' }],
+        onSubmit: v => act('user_save', Object.assign(v, { id: u ? u.id : '' }), u ? 'Saved' : 'Invite sent') });
+      const sform = s => openForm({ title: s ? 'Edit sub-contractor' : 'Add sub-contractor', values: s || {},
+        fields: [{ k: 'trade', label: 'Trade', req: true, list: ['Shuttering', 'Bar bending', 'Excavation', 'Masonry', 'Plastering', 'Waterproofing', 'Tiling', 'Plumbing labour', 'Electrical labour', 'Painting', 'Fabrication'] },
+          { k: 'name', label: 'Name / team', req: true }, { k: 'phone', label: 'Phone', type: 'tel' }, { k: 'subs', label: 'Works on', type: 'multi', options: subOptions(false) }],
+        onSubmit: v => act('subcon_save', Object.assign(v, { id: s ? s.id : '' }), 'Saved') });
+      const a = $('#addu', root); if (a) a.onclick = () => uform(null);
+      const b = $('#adds', root); if (b) b.onclick = () => sform(null);
+      $$('[data-u]', root).forEach(x => x.onclick = () => uform((D().users || []).find(u => u.id === x.dataset.u)));
+      $$('[data-s]', root).forEach(x => x.onclick = () => sform((D().subcons || []).find(s => s.id === x.dataset.s)));
+    } };
+};
+
+/* ------------------------------------------------------------------ DOCUMENTS */
+ROUTES.documents = () => {
+  const list = newest((D().documents || []).filter(inSub));
+  return { chips: true, html: listPage({ route: 'documents', title: 'Documents', sub: 'Sanctioned plan, agreements, soil test, NOCs, warranties', add: isOwner() || isRole('architect') ? `<button class="btn" id="newdoc">+ ${T('Upload')}</button>` : '',
+    rows: list.map(x => `<div class="row"><span class="grow"><span class="t" style="display:block">${esc(x.title)}</span><span class="s">${esc(x.category || '')} · ${esc(SP(x.sub))} · ${esc(fdate(x.createdAt))}</span>${thumbs(x.files)}</span></div>`), empty: 'No documents yet.' }),
+    bind(root) { const b = $('#newdoc', root); if (b) b.onclick = () => openForm({ title: 'Upload document', values: { sub: defSub() }, fields: [{ k: 'title', label: 'Title', req: true }, { k: 'category', label: 'Category', list: ['Sanctioned plan', 'Agreement', 'Soil test', 'NOC', 'Warranty', 'Bill', 'Other'] }, { k: 'sub', label: 'For', type: 'select', options: subOptions(true) }, { k: 'files', label: 'File', type: 'files', req: true }], onSubmit: v => act('doc_upload', v, 'Uploaded') }); } };
+};
+
+/* ------------------------------------------------------------------ PROGRESS REPORT */
+ROUTES.progress = (arg) => {
+  const saved = newest(D().progress || []);
+  const q = new URLSearchParams((arg || '').replace(/^\?/, ''));
+  if (q.get('from')) return progressView(q.get('from'), q.get('to'), (q.get('subs') || '').split(',').filter(Boolean), q.get('saved'));
+  const first = new Date(); first.setDate(1);
+  return { html: `<div class="stack"><div class="page-head"><div><h1>${T('Progress report')}</h1><div class="sub">${T('Choose any dates and sub-projects. Includes work done, workers, materials, drawings, issues and photos.')}</div></div></div>
+    <form class="card" id="pf"><div class="grid2"><div class="field"><label class="f" for="pfrom">${T('From')}</label><input class="in" type="date" id="pfrom" value="${localDate(first)}"></div>
+      <div class="field"><label class="f" for="pto">${T('To')}</label><input class="in" type="date" id="pto" value="${localDate()}"></div></div>
+      <div class="field"><div class="f">${T('Sub-projects')}</div><div class="seg" id="psubs">${(D().subprojects || []).map(s => `<button type="button" class="on" data-v="${s.id}" aria-pressed="true">${esc(s.name)}</button>`).join('')}</div></div>
+      <div class="btns"><button class="btn" type="submit">${T('Make report')}</button></div>
+      <div class="seg" style="margin-top:10px">${[['This week', 7], ['Last 15 days', 15], ['This month', 0]].map(([l, n]) => `<button type="button" data-quick="${n}">${T(l)}</button>`).join('')}</div></form>
+    ${saved.length ? `<section class="card"><h3 style="font-size:17px;margin-bottom:4px">${T('Saved reports')}</h3>${saved.map(p => `<a class="row" href="#progress/?from=${p.from}&to=${p.to}&subs=${(p.subs || []).join(',')}&saved=${p.id}"><span class="grow"><span class="t">${esc(fdate(p.from))} – ${esc(fdate(p.to))}</span><span class="s" style="display:block">${(p.subs || []).map(SP).map(esc).join(', ') || T('All')} · ${T('by')} ${esc(U(p.by).name)}</span></span><span style="font-size:22px">›</span></a>`).join('')}</section>` : ''}</div>`,
+    bind(root) {
+      $$('#psubs button', root).forEach(b => b.onclick = () => { b.classList.toggle('on'); b.setAttribute('aria-pressed', b.classList.contains('on')); });
+      $$('[data-quick]', root).forEach(b => b.onclick = () => { const n = Number(b.dataset.quick), f = new Date(); if (n) f.setDate(f.getDate() - n + 1); else f.setDate(1); $('#pfrom', root).value = localDate(f); $('#pto', root).value = localDate(); });
+      $('#pf', root).onsubmit = e => { e.preventDefault(); const subs = $$('#psubs button.on', root).map(b => b.dataset.v);
+        location.hash = `#progress/?from=${$('#pfrom', root).value}&to=${$('#pto', root).value}&subs=${subs.join(',')}`; };
+    } };
+};
+function progressFacts(from, to, subs) {
+  const inRange = s => { const d = String(s || '').slice(0, 10); return d >= from && d <= to; };
+  const inS = rec => !subs.length || !rec.sub || subs.includes(rec.sub);
+  const reps = (D().reports || []).filter(r => r.date >= from && r.date <= to).sort((a, b) => a.date.localeCompare(b.date));
+  const workerDays = reps.reduce((s, r) => s + Object.values(r.workers || {}).reduce((a, n) => a + (Number(n) || 0), 0), 0);
+  const byType = {}; reps.forEach(r => Object.entries(r.workers || {}).forEach(([k, n]) => { byType[k] = (byType[k] || 0) + Number(n || 0); }));
+  const busiest = reps.slice().sort((a, b) => Object.values(b.workers || {}).reduce((s, n) => s + Number(n || 0), 0) - Object.values(a.workers || {}).reduce((s, n) => s + Number(n || 0), 0))[0];
+  const tasks = reps.flatMap(r => (r.tasks || []).filter(t => !subs.length || !t.sub || subs.includes(t.sub)).map(t => Object.assign({ date: r.date }, t)));
+  const mats = (D().materials || []).map(m => {
+    const rec = (D().deliveries || []).filter(d => d.material === m.id && inRange(d.date) && d.decision !== 'rejected' && (d.mode === 'bulk' || inS(d))).reduce((s, d) => s + Number(d.qty || 0), 0);
+    const used = (D().usage || []).filter(u => u.material === m.id && inRange(u.date) && inS(u)).reduce((s, u) => s + Number(u.qty || 0), 0);
+    return { name: m.name, unit: m.unit, received: rec, used };
+  }).filter(x => x.received || x.used);
+  const dw = (D().drawings || []).filter(inS);
+  const drawings = { issued: dw.filter(d => inRange(d.createdAt)), approved: dw.filter(d => inRange(d.ownerAt) && d.owner === 'approved' && d.vastu === 'approved'), pushed: dw.filter(d => inRange(d.pushedAt)), gfc: dw.filter(d => d.builder === 'accepted' && inRange(d.builderAt)), objections: dw.filter(d => d.builder === 'objected' && inRange(d.builderAt)) };
+  const iss = (D().issues || []).filter(inS);
+  const issues = { raised: iss.filter(i => inRange(i.createdAt)), closed: iss.filter(i => inRange(i.closedAt)), open: iss.filter(i => i.status !== 'closed') };
+  const extra = (D().extrawork || []).filter(x => inS(x) && inRange(x.createdAt));
+  const changes = (D().changes || []).filter(x => inS(x) && inRange(x.createdAt));
+  const photos = [];
+  reps.forEach(r => (r.photos || []).forEach(p => photos.push({ id: p.id, cap: fdate(r.date) + ' · ' + T('Site') })));
+  iss.forEach(i => { if (inRange(i.createdAt)) (i.photos || []).forEach(p => photos.push({ id: p.id, cap: fdate(i.createdAt) + ' · ' + SP(i.sub) + ' · ' + T('Issue') })); if (inRange(i.closedAt) || inRange(i.updatedAt)) (i.fixPhotos || []).forEach(p => photos.push({ id: p.id, cap: SP(i.sub) + ' · ' + T('Fix') })); });
+  (D().approvals || []).filter(a => inS(a) && inRange(a.createdAt)).forEach(a => (a.files || []).filter(f => /image/.test(f.type)).forEach(p => photos.push({ id: p.id, cap: fdate(a.createdAt) + ' · ' + SP(a.sub) + ' · ' + a.title })));
+  return { from, to, subs, reps, workerDays, byType, busiest, tasks, mats, drawings, issues, extra, changes, photos };
+}
+function progressView(from, to, subs, savedId) {
+  const F = progressFacts(from, to, subs);
+  const saved = savedId ? (D().progress || []).find(p => p.id === savedId) : null;
+  const summaryKey = 'sum_' + from + '_' + to + '_' + subs.join(',');
+  const summary = saved ? saved.summary : store.get(summaryKey, '');
+  const subsTxt = subs.length ? subs.map(SP).join(', ') : T('All');
+  const done = F.tasks.filter(t => t.status === 'done');
+  return { html: `<div class="stack">
+    <div class="page-head"><div><a href="#progress" class="sub noprint">‹ ${T('Progress report')}</a><h1>${T('Progress report')}</h1><div class="sub">${esc(fdate(from))} – ${esc(fdate(to))} · ${esc(subsTxt)} · ${T('made by')} ${esc(me().name)}</div></div>
+      <div class="btns noprint"><button class="btn ghost small" id="print">${T('Download PDF / Print')}</button>${!saved ? `<button class="btn ghost small" id="save">${T('Save report')}</button>` : ''}</div></div>
+    <section class="card"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap"><h3 style="font-size:17px">${T('Summary')}</h3>${D().assistantReady && !saved ? `<button class="btn gold small noprint" id="sum">${ic('spark', 18)} ${summary ? T('Rewrite summary') : T('Write summary with assistant')}</button>` : ''}</div>
+      <p id="sumtxt" style="margin:8px 0 0;white-space:pre-wrap">${summary ? esc(summary) : `<span class="sub">${D().assistantReady ? T('Tap the button to have the assistant write a summary.') : T('Assistant is not switched on.')}</span>`}</p>
+      ${summary ? `<div class="noprint" style="margin-top:8px">${waButton('Tathastu progress ' + fdate(from) + ' – ' + fdate(to) + ' (' + subsTxt + '):\n' + summary)}</div>` : ''}</section>
+    <div class="grid3"><div class="stat"><b>${F.reps.length}</b><span>${T('days reported')}</span></div><div class="stat"><b>${F.workerDays}</b><span>${T('worker-days')}</span></div><div class="stat"><b>${done.length}/${F.tasks.length}</b><span>${T('tasks done')}</span></div></div>
+    <section class="card"><h3 style="font-size:17px;margin-bottom:6px">${T('Workforce')}</h3><div class="sub">${Object.entries(F.byType).map(([k, n]) => esc(T(k)) + ': ' + n).join(' · ') || '—'}${F.busiest ? ' · ' + T('busiest day') + ' ' + esc(fdate(F.busiest.date)) : ''}</div></section>
+    <section class="card"><h3 style="font-size:17px;margin-bottom:6px">${T('Work done')}</h3>${F.tasks.length ? `<div class="scroll"><table class="t"><thead><tr><th>${T('Date')}</th><th>${T('Where')}</th><th>${T('Task')}</th><th>${T('Status')}</th></tr></thead><tbody>${F.tasks.map(t => `<tr><td style="white-space:nowrap">${esc(fdate(t.date))}</td><td>${esc(SP(t.sub))}</td><td>${esc(t.text)}</td><td>${esc(T({ done: 'Done', half: 'Half', not: 'Not done' }[t.status] || 'Planned'))}</td></tr>`).join('')}</tbody></table></div>` : `<div class="sub">${T('No tasks in this period.')}</div>`}
+      ${F.reps.filter(r => r.attention).map(r => `<div class="alert warn" style="margin-top:8px"><b>${esc(fdate(r.date))}:</b> ${esc(r.attention)}</div>`).join('')}</section>
+    <section class="card"><h3 style="font-size:17px;margin-bottom:6px">${T('Materials')}</h3>${F.mats.length ? `<table class="t"><thead><tr><th>${T('Material')}</th><th class="num">${T('Received')}</th><th class="num">${T('Used')}</th></tr></thead><tbody>${F.mats.map(m => `<tr><td>${esc(m.name)}</td><td class="num">${fmtN(m.received)} ${esc(m.unit)}</td><td class="num">${fmtN(m.used)} ${esc(m.unit)}</td></tr>`).join('')}</tbody></table>` : `<div class="sub">—</div>`}</section>
+    <section class="card"><h3 style="font-size:17px;margin-bottom:6px">${T('Drawings & approvals')}</h3><div class="kv"><div><div class="k">${T('Issued')}</div><b>${F.drawings.issued.length}</b></div><div><div class="k">${T('Approved by vastu & owner')}</div><b>${F.drawings.approved.length}</b></div><div><div class="k">${T('Pushed to builder')}</div><b>${F.drawings.pushed.length}</b></div><div><div class="k">${T('Good for construction')}</div><b>${F.drawings.gfc.length}</b></div><div><div class="k">${T('Builder objections')}</div><b>${F.drawings.objections.length}</b></div><div><div class="k">${T('Extra work flagged')}</div><b>${F.extra.length}</b></div></div></section>
+    <section class="card"><h3 style="font-size:17px;margin-bottom:6px">${T('Issues')}</h3><div class="kv"><div><div class="k">${T('Raised')}</div><b>${F.issues.raised.length}</b></div><div><div class="k">${T('Closed')}</div><b>${F.issues.closed.length}</b></div><div><div class="k">${T('Still open')}</div><b>${F.issues.open.length}</b></div></div>
+      ${F.issues.open.slice(0, 10).map(i => `<div class="row"><span class="grow">${esc(SP(i.sub))} · ${esc(i.title)}</span>${tag(i.severity, i.severity === 'High' ? 'red' : 'amber')}</div>`).join('')}</section>
+    <section class="card"><h3 style="font-size:17px;margin-bottom:8px">${T('Photos')} (${F.photos.length})</h3>${F.photos.length ? `<div class="gallery">${F.photos.map(p => `<figure><a href="${driveView(p.id)}" target="_blank" rel="noopener"><img loading="lazy" src="${driveThumb(p.id, 500)}" alt=""></a><figcaption>${esc(p.cap)}</figcaption></figure>`).join('')}</div>` : `<div class="sub">${T('No photos in this period.')}</div>`}</section>
+  </div>`,
+    bind(root) {
+      $('#print', root).onclick = () => window.print();
+      const sv = $('#save', root); if (sv) sv.onclick = () => act('progress_save', { from, to, subs, summary: store.get(summaryKey, '') }, 'Report saved');
+      const sb = $('#sum', root); if (sb) sb.onclick = async () => {
+        const facts = { subProjects: subsTxt, daysReported: F.reps.length, workerDays: F.workerDays, workersByType: F.byType,
+          tasks: F.tasks.map(t => fdate(t.date) + ' ' + SP(t.sub) + ': ' + t.text + ' (' + (t.status || 'planned') + ')'),
+          achieved: F.reps.map(r => r.achieved).filter(Boolean), attention: F.reps.map(r => r.attention).filter(Boolean), pending: F.reps.slice(-3).map(r => r.pending).filter(Boolean),
+          materials: F.mats, drawings: { issued: F.drawings.issued.map(d => d.title + ' Rev ' + d.rev), goodForConstruction: F.drawings.gfc.map(d => d.title + ' Rev ' + d.rev), builderObjections: F.drawings.objections.map(d => d.title) },
+          issues: { raised: F.issues.raised.map(i => i.title), closed: F.issues.closed.length, stillOpen: F.issues.open.map(i => i.title + ' (' + i.severity + ')') },
+          extraWork: F.extra.map(x => x.title + ' – ' + x.status), changes: F.changes.map(c => c.title + ' – ' + c.status) };
+        try { const r = await api('assistant_summary', { from, to, facts, lang: S.lang }); store.set(summaryKey, r.summary); render(); } catch (e) { toast(e.message, 4000); }
+      };
+    } };
+}
+
+/* ------------------------------------------------------------------ ASSISTANT */
+ROUTES.assistant = () => {
+  const chat = store.get('ai', []);
+  const examples = isRole('builder') ? ['What is pending with me?', 'How much cement is left?', 'Report an issue: crack in Home 3 kitchen wall'] :
+    ['What is pending with the builder?', 'How much cement is left, and when does it expire?', "Summarise this week's work for Home 2", 'Draft a WhatsApp message to the architect about the sill height'];
+  const AT = { issue: 'Report an issue', query: 'Raise a query', suggestion: 'New suggestion', extrawork: 'Flag extra work', change: 'Request change' };
+  return { html: `<div class="stack" style="gap:8px"><div class="page-head" style="margin:0"><div><h1>${T('Tathastu Assistant')}</h1><div class="sub">${T('Ask in Hindi or English. It only sees Tathastu data.')}</div></div>${chat.length ? `<button class="btn ghost small" id="clr">${T('New chat')}</button>` : ''}</div>
+    ${!D().assistantReady ? `<div class="alert warn">${T('The assistant is not switched on yet. An owner adds the Gemini key in the Apps Script settings (see setup guide).')}</div>` : ''}
+    <div class="chat">${chat.length ? chat.map((m, i) => `<div class="bub ${m.role === 'user' ? 'me' : ''}">${esc(m.text)}${m.action && AT[m.action.type] ? `<div style="margin-top:8px"><button class="btn small gold" data-act="${i}">${esc(T(AT[m.action.type]))} →</button></div>` : ''}${m.role !== 'user' ? `<div class="when"><a href="${waLink(m.text)}" target="_blank" rel="noopener">WhatsApp</a></div>` : ''}</div>`).join('')
+      : `<div class="card"><div class="sub" style="margin-bottom:6px">${T('Try asking')}:</div>${examples.map(e => `<button class="btn ghost small" style="margin:3px" data-ex="${esc(T(e))}">${esc(T(e))}</button>`).join('')}</div>`}</div>
+    <form class="composer" id="ask"><textarea class="in" id="q" rows="1" placeholder="${esc(T('Ask anything about the project…'))}"></textarea>${micButton('q')}<button class="mic" type="submit" aria-label="${esc(T('Send'))}" style="background:var(--ink);color:#fff">${ic('send', 20)}</button></form></div>`,
+    bind(root) {
+      const send = async text => {
+        if (!text.trim()) return;
+        const c = store.get('ai', []); c.push({ role: 'user', text: text.trim() }); store.set('ai', c); render();
+        try {
+          const r = await api('assistant_ask', { messages: c.map(m => ({ role: m.role, text: m.text })) });
+          const c2 = store.get('ai', []); c2.push({ role: 'assistant', text: r.reply, action: r.action }); store.set('ai', c2.slice(-30)); render();
+        } catch (e) { toast(e.message, 4500); }
+        window.scrollTo(0, document.body.scrollHeight);
+      };
+      $('#ask', root).onsubmit = e => { e.preventDefault(); send($('#q', root).value); };
+      $$('[data-ex]', root).forEach(b => b.onclick = () => send(b.dataset.ex));
+      const clr = $('#clr', root); if (clr) clr.onclick = () => { store.set('ai', []); render(); };
+      $$('[data-act]', root).forEach(b => b.onclick = () => {
+        const a = store.get('ai', [])[Number(b.dataset.act)].action, f = a.fields || {};
+        ({ issue: () => issueForm(f), query: () => queryForm('', f), suggestion: () => suggestionForm(f), extrawork: () => extraForm(f), change: () => changeForm(f) }[a.type] || (() => {}))();
+      });
+      setTimeout(() => window.scrollTo(0, document.body.scrollHeight), 30);
+    } };
+};
+
+/* ------------------------------------------------------------------ SETTINGS */
+ROUTES.settings = () => {
+  const s = D().settings || {}, owners = (D().users || []).filter(u => u.role === 'owner' && u.active);
+  const pushState = !pushSupported() ? T('Not available here') : Notification.permission === 'granted' && store.get('pushOk', false) ? T('On') : Notification.permission === 'denied' ? T('Blocked in phone settings') : T('Off');
+  return { html: `<div class="stack"><div class="page-head"><div><h1>${T('Settings')}</h1><div class="sub">${esc(me().name)} · ${esc(me().email || '')} · ${esc(T(ROLE[me().role]))}</div></div></div>
+    <section class="card stack"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><span><b>${T('Language')}</b></span><div class="seg"><button class="${S.lang === 'en' ? 'on' : ''}" data-l="en">English</button><button class="${S.lang === 'hi' ? 'on' : ''}" data-l="hi">हिंदी</button></div></div>
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap"><span><b>${T('Phone notifications')}</b><br><span class="sub">${esc(pushState)}${!D().pushReady ? ' · ' + T('not set up on the server yet') : ''}</span></span>${pushSupported() && D().pushReady ? `<button class="btn small" data-push>${T('Turn on / refresh')}</button>` : `<a class="btn ghost small" href="#help">${T('How to install')}</a>`}</div>
+      <div class="sub">${T('Every evening at 8 pm you also get an email listing anything waiting on you.')}</div></section>
+    ${isOwner() ? `<section class="card stack"><h3 style="font-size:17px">${T('Project')}</h3>
+      <div class="field" style="margin:0"><label class="f" for="appr">${T('Approving owner')}</label><select class="in" id="appr"><option value="">${T('Not chosen yet (any owner can approve)')}</option>${owners.map(o => `<option value="${o.id}"${s.approvingOwner === o.id ? ' selected' : ''}>${esc(o.name)}</option>`).join('')}</select>
+        <div class="help">${T('Gives final yes for drawings, extra work, changes and sign-offs.')}</div></div>
+      <div class="field" style="margin:0"><label class="f" for="pname">${T('Project name')}</label><input class="in" id="pname" value="${esc(s.projectName || '')}"></div>
+      <button class="btn" id="saveset">${T('Save')}</button></section>` : ''}
+    <section class="card"><h3 style="font-size:17px;margin-bottom:4px">${T('Sub-projects')}</h3>${(D().subprojects || []).map(p => `<div class="row"><span class="grow"><b>${esc(p.name)}</b><br><span class="s">${T('Stage')}: ${esc(p.stage || '—')}</span></span>${isOwner() || isRole('builder') ? `<button class="btn ghost small" data-sp="${p.id}">${T('Edit')}</button>` : ''}</div>`).join('')}
+      ${isOwner() ? `<button class="btn ghost small" style="margin-top:8px" id="addsp">+ ${T('Add sub-project')}</button>` : ''}</section>
+    <section class="card stack"><a href="#help">${T('Install & help')}</a><a href="#contacts">${T('Parties & contacts')}</a><button class="btn ghost" id="logout">${T('Log out')}</button><div class="sub">Tathastu ${esc(D().version || '')}</div></section></div>`,
+    bind(root) {
+      bindPush(root);
+      $$('[data-l]', root).forEach(b => b.onclick = () => { S.lang = b.dataset.l; store.set('lang', S.lang); store.set('langSet', true); render(); api('me_save', { lang: S.lang }, { quiet: true }).catch(() => {}); });
+      const ss = $('#saveset', root); if (ss) ss.onclick = () => act('settings_save', { approvingOwner: $('#appr', root).value, projectName: $('#pname', root).value }, 'Saved');
+      $('#logout', root).onclick = () => logout();
+      const spf = p => openForm({ title: p ? T('Edit') + ' ' + p.name : 'Add sub-project', values: p || {}, fields: (isOwner() ? [{ k: 'name', label: 'Name', req: true }] : []).concat(p ? [{ k: 'stage', label: 'Current stage', placeholder: 'e.g. First-floor slab' }] : []), onSubmit: v => act('subproject_save', Object.assign(v, { id: p ? p.id : '' }), 'Saved') });
+      const a = $('#addsp', root); if (a) a.onclick = () => spf(null);
+      $$('[data-sp]', root).forEach(b => b.onclick = () => spf((D().subprojects || []).find(x => x.id === b.dataset.sp)));
+    } };
+};
+
+/* ------------------------------------------------------------------ start */
+function start() {
+  if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+  render();
+  if (S.token) { refresh(true); setTimeout(maybeAskPush, 3000); }
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && Date.now() - S.lastSync > 20000) refresh(true); });
+  setInterval(() => { if (document.visibilityState === 'visible' && !$('#sheet-root').innerHTML && !S.busy) refresh(true); }, 120000);
+  if (navigator.serviceWorker) navigator.serviceWorker.addEventListener('message', () => refresh(true));
+}
+start();
+})();
