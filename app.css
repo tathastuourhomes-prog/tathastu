@@ -174,3 +174,15 @@ table.t td.num,table.t th.num{text-align:right;white-space:nowrap}
   .card{border:1px solid #ccc;break-inside:avoid}
   .gallery figure{break-inside:avoid}
 }
+/* ---- feel: instant tap response, gentle screen changes ---- */
+html{-webkit-tap-highlight-color:transparent}
+a,button,.btn,input,select,textarea,label,[data-go]{touch-action:manipulation}
+.btn,button,.nav a,.side a,.tabs a,[data-go],a.card,.card a{transition:transform .08s ease,opacity .08s ease}
+.btn:active,button:active,.nav a:active,.side a:active,.tabs a:active,[data-go]:active,a.card:active{transform:scale(.97);opacity:.8}
+.main.enter{animation:enter .16s ease-out}
+@keyframes enter{from{opacity:.35;transform:translateY(6px)}to{opacity:1;transform:none}}
+.sheet{animation:sheetUp .2s cubic-bezier(.2,.8,.2,1)}
+@keyframes sheetUp{from{transform:translateY(40px);opacity:.5}to{transform:none;opacity:1}}
+.bub.pending,.comment.pending{opacity:.6}
+img{background:#ECE9E2}
+html{scroll-behavior:auto}
