@@ -1,5 +1,5 @@
 /* Tathastu service worker: offline app shell + phone notifications (own web push, no Firebase) */
-const CACHE = 'tathastu-v1.0.5';
+const CACHE = 'tathastu-v1.0.6';
 const SHELL = ['./', 'index.html', 'app.css', 'app.js', 'i18n.js', 'config.js', 'manifest.json',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png', 'icons/badge-72.png'];
 
@@ -58,7 +58,9 @@ self.addEventListener('fetch', function (e) {
   const url = new URL(e.request.url);
   if (e.request.method === 'GET' && url.hostname === 'drive.google.com' && url.pathname === '/thumbnail') { e.respondWith(cachedPhoto(e.request)); return; }
   if (e.request.method !== 'GET' || url.origin !== self.location.origin) return;
-  e.respondWith(fetch(e.request).then(function (res) {
+  // Always ask the server whether a file changed (cheap), so updates reach phones at once.
+  const req = e.request.mode === 'navigate' ? e.request : new Request(e.request, { cache: 'no-cache' });
+  e.respondWith(fetch(req).then(function (res) {
     const copy = res.clone();
     caches.open(CACHE).then(function (c) { c.put(e.request, copy); });
     return res;
