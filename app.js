@@ -317,8 +317,8 @@ function openForm(cfg) {
     const v = collect();
     for (const f of cfg.fields) {
       const hidden = f.show && !f.show(v);
-      const empty = v[f.k] == null || v[f.k] === '' || (Array.isArray(v[f.k]) && !v[f.k].length);
-      if (f.req && !hidden && empty) { toast(T(f.label) + ': ' + T('required')); const el = $('#f_' + f.k, root); if (el && el.focus) el.focus(); return; }
+      const empty = v[f.k] == null || v[f.k] === '' || v[f.k] === false || (Array.isArray(v[f.k]) && !v[f.k].length);
+      if (f.req && !hidden && empty) { toast(f.type === 'check' ? T(f.reqMsg || 'Please tick the box to continue.') : T(f.label) + ': ' + T('required')); const el = $('#f_' + f.k, root); if (el && el.focus) el.focus(); return; }
     }
     try { await cfg.onSubmit(v); close(); } catch (err) { /* toast already shown */ }
   });
@@ -579,8 +579,8 @@ const header = (title, chipsHtml, sub) => `<div class="page-head"><div>${sub ? `
 
 /* ------------------------------------------------------------------ DRAWINGS */
 const DSTAT = {
-  review: ['Waiting approval: vastu + owner', 'amber'], rejected: ['Rejected: architect to revise', 'red'], approved: ['Approved: architect to push to builder', 'blue'],
-  pushed: ['With builder: accept or object', 'blue'], objection: ['Builder objection', 'red'], gfc: ['Good for construction', 'green'],
+  review: ['Waiting for approval', 'amber'], rejected: ['Rejected: architect to revise', 'red'], approved: ['Approved: architect to push to builder', 'blue'],
+  pushed: ['With builder: acknowledge or object', 'blue'], objection: ['Builder objection', 'red'], gfc: ['Good for construction', 'green'],
   superseded: ['Superseded', 'gray'], replaced: ['Replaced by newer revision', 'gray']
 };
 ROUTES.drawings = (arg) => {
@@ -593,40 +593,42 @@ ROUTES.drawings = (arg) => {
     .map(d => { const [lbl, tone] = DSTAT[d.status] || [d.status, 'gray'];
       return `<a class="row" href="#drawing/${d.id}"><span style="width:56px;height:56px;flex:none;border-radius:8px;overflow:hidden;background:#E8EEF7;border:1px solid #C7D2E3">${d.files && d.files[0] ? `<img loading="lazy" src="${driveThumb(d.files[0].id, 160)}" alt="" style="width:100%;height:100%;object-fit:cover">` : ''}</span>
       <span class="grow"><span class="t" style="display:block">${esc(SP(d.sub))} · ${esc(d.title)}</span><span class="s">${T('Rev')} ${esc(d.rev)} · ${esc(fdate(d.updatedAt))}</span><br>${tag(lbl, tone)}</span></a>`; });
-  return { chips: true, html: listPage({ route: 'drawings', title: 'Drawings', sub: 'Architect issues → vastu & owner approve → pushed to builder → builder accepts', tabs: [['current', 'Current'], ['old', 'Old revisions']], tab,
+  return { chips: true, html: listPage({ route: 'drawings', title: 'Drawings', sub: 'Architect issues → owner (and vastu if needed) approve → pushed to builder → builder acknowledges', tabs: [['current', 'Current'], ['old', 'Old revisions']], tab,
     add: isRole('architect') ? `<button class="btn" id="newdwg">+ ${T('Issue drawing')}</button>` : '', rows, empty: 'No drawings yet.' }),
     bind(root) { const b = $('#newdwg', root); if (b) b.onclick = () => drawingForm(); } };
 };
 function drawingForm(group) {
   const prev = group ? (D().drawings || []).filter(d => d.group === group).sort((a, b) => b.rev - a.rev)[0] : null;
-  openForm({ title: prev ? 'Issue new revision' : 'Issue drawing', values: { sub: prev ? prev.sub : defSub(), title: prev ? prev.title : '' },
-    intro: prev ? esc(T('Current')) + ': ' + esc(prev.title) + ' · Rev ' + esc(prev.rev) + '. ' + esc(T('The new revision goes to vastu and owner for approval.')) : esc(T('It goes to the vastu consultant and the approving owner. After both approve, you push it to the builder.')),
+  openForm({ title: prev ? 'Issue new revision' : 'Issue drawing', values: { sub: prev ? prev.sub : defSub(), title: prev ? prev.title : '', needVastu: prev ? prev.vastu !== 'na' : true },
+    intro: prev ? esc(T('Current')) + ': ' + esc(prev.title) + ' · Rev ' + esc(prev.rev) + '. ' + esc(T('The new revision goes for approval again.')) : esc(T('It goes to the approving owner (and the vastu consultant if ticked). After approval, you push it to the builder.')),
     fields: [{ k: 'sub', label: 'For', type: 'select', options: subOptions(true) }, { k: 'title', label: 'Drawing name', req: true, placeholder: 'e.g. Ground floor plan' },
-      { k: 'note', label: prev ? 'What changed in this revision' : 'Note', type: 'textarea', req: !!prev }, { k: 'files', label: 'Drawing file (PDF or photo)', type: 'files', req: true }],
+      { k: 'note', label: prev ? 'What changed in this revision' : 'Note', type: 'textarea', req: !!prev }, { k: 'files', label: 'Drawing file (PDF or photo)', type: 'files', req: true },
+      { k: 'needVastu', type: 'check', checkLabel: 'Needs vastu consultant approval', help: 'Untick for drawings vastu does not need to see, e.g. structural, electrical or plumbing.' }],
     submit: 'Send for approval', onSubmit: v => act('drawing_upload', Object.assign(v, { group: group || '' }), 'Drawing sent for approval') });
 }
 ROUTES.drawing = (id) => {
   const d = (D().drawings || []).find(x => x.id === id); if (!d) return notFound();
   const [lbl, tone] = DSTAT[d.status] || [d.status, 'gray'];
   const revs = (D().drawings || []).filter(x => x.group === d.group).sort((a, b) => b.rev - a.rev);
-  const vt = d.vastu === 'approved' ? 'done' : d.vastu === 'rejected' ? 'bad' : 'now', ot = d.owner === 'approved' ? 'done' : d.owner === 'rejected' ? 'bad' : 'now';
+  const vt = d.vastu === 'approved' || d.vastu === 'na' ? 'done' : d.vastu === 'rejected' ? 'bad' : 'now', ot = d.owner === 'approved' ? 'done' : d.owner === 'rejected' ? 'bad' : 'now';
   const canVote = d.status === 'review' && ((isRole('vastu') && d.vastu === 'pending') || (isApprover() && d.owner === 'pending'));
   const btns = [];
   if (canVote) btns.push(`<button class="btn red" data-vote="rejected">${T('Reject')}</button><button class="btn green" data-vote="approved">${T('Approve')}</button>`);
   if (isRole('architect') && d.status === 'approved') btns.push(`<button class="btn gold" id="push">${T('Push to builder')}</button>`);
-  if (isRole('builder') && d.status === 'pushed' && d.builder === 'pending') btns.push(`<button class="btn red" id="object">${T('Raise objection')}</button><button class="btn green" id="accept">${T('Accept')}</button>`);
+  if (isRole('builder') && d.status === 'pushed' && d.builder === 'pending') btns.push(`<button class="btn red" id="object">${T('Raise objection')}</button><button class="btn green" id="accept">${T('Acknowledge & accept')}</button>`);
+  if ((isOwner() || isRole('architect')) && d.status === 'review' && (d.vastu === 'pending' || d.vastu === 'na')) btns.push(`<button class="btn ghost small" id="vtog">${d.vastu === 'na' ? T('Also ask vastu approval') : T('Vastu not needed')}</button>`);
   if (isRole('architect') && d.status === 'objection') btns.push(`<button class="btn ghost" id="clarify">${T('Clarify (no change)')}</button>`);
   if (isRole('architect') && ['review', 'rejected', 'approved', 'objection', 'pushed', 'gfc'].includes(d.status) && d.rev === revs[0].rev) btns.push(`<button class="btn" id="newrev">${T('Issue new revision')}</button>`);
   return { html: `<div class="stack">${header(d.title, tag(lbl, tone) + ' ' + tag(SP(d.sub), 'gray'), T('Drawing') + ' · Rev ' + esc(d.rev))}
     ${d.status === 'superseded' || d.status === 'replaced' ? `<div class="alert bad"><b>${T('Do not build from this revision.')}</b> ${T('A newer revision exists.')}</div>` : ''}
-    ${d.status === 'gfc' ? `<div class="alert good"><b>${T('Good for construction.')}</b> ${T('Approved by vastu and owner, accepted by builder.')}</div>` : ''}
+    ${d.status === 'gfc' ? `<div class="alert good"><b>${T('Good for construction.')}</b> ${T('Approved, and acknowledged by the builder as agreed and accepted')} · ${esc(U(d.builderBy).name)} · ${esc(ftime(d.builderAt))}</div>` : ''}
     <section class="card">${thumbs(d.files)}${d.note ? `<p style="margin:10px 0 0"><b>${T('Note')}:</b> ${esc(d.note)}</p>` : ''}</section>
     <section class="card"><h3 style="font-size:17px;margin-bottom:10px">${T('Approval trail')}</h3><div class="timeline">
       ${tl('done', `<b>${T('Issued by')} ${esc(U(d.createdBy).name)}</b> · ${esc(ftime(d.createdAt))}`)}
-      ${tl(vt, `<b>${T('Vastu consultant')}:</b> ${esc(T(d.vastu || 'pending'))}${d.vastuBy ? ' · ' + esc(U(d.vastuBy).name) + ' · ' + esc(ftime(d.vastuAt)) : ''}${d.vastuNote ? `<br>"${esc(d.vastuNote)}"` : ''}`)}
+      ${tl(vt, `<b>${T('Vastu consultant')}:</b> ${esc(T(d.vastu === 'na' ? 'not needed for this drawing' : d.vastu || 'pending'))}${d.vastuBy ? ' · ' + esc(U(d.vastuBy).name) + ' · ' + esc(ftime(d.vastuAt)) : ''}${d.vastuNote ? `<br>"${esc(d.vastuNote)}"` : ''}`)}
       ${tl(ot, `<b>${T('Approving owner')}:</b> ${esc(T(d.owner || 'pending'))}${d.ownerBy ? ' · ' + esc(U(d.ownerBy).name) + ' · ' + esc(ftime(d.ownerAt)) : ''}${d.ownerNote ? `<br>"${esc(d.ownerNote)}"` : ''}`)}
       ${tl(d.pushedAt ? 'done' : '', `<b>${T('Pushed to builder')}</b>${d.pushedAt ? ' · ' + esc(ftime(d.pushedAt)) : ' — ' + T('after both approve')}`)}
-      ${tl(d.builder === 'accepted' ? 'done' : d.builder === 'objected' ? 'bad' : d.builder === 'pending' ? 'now' : '', `<b>${T('Builder')}:</b> ${esc(T(d.builder || 'not yet'))}${d.builderBy ? ' · ' + esc(U(d.builderBy).name) + ' · ' + esc(ftime(d.builderAt)) : ''}${d.builderNote ? `<br>"${esc(d.builderNote)}"` : ''}`)}
+      ${tl(d.builder === 'accepted' ? 'done' : d.builder === 'objected' ? 'bad' : d.builder === 'pending' ? 'now' : '', `<b>${T('Builder acknowledgement')}:</b> ${esc(T(d.builder === 'accepted' ? 'agreed and accepted for construction' : d.builder || 'not yet'))}${d.builderBy ? ' · ' + esc(U(d.builderBy).name) + ' · ' + esc(ftime(d.builderAt)) : ''}${d.builderNote ? `<br>"${esc(d.builderNote)}"` : ''}`)}
     </div></section>
     ${btns.length ? `<div class="btns">${btns.join('')}</div>` : ''}
     <div class="btns"><button class="btn ghost small" data-go="queries/new?ref=drawing:${d.id}">${T('Ask a query on this drawing')}</button>${waButton('Tathastu · ' + d.title + ' Rev ' + d.rev + ' (' + SP(d.sub) + '): ' + T(lbl))}</div>
@@ -638,7 +640,12 @@ ROUTES.drawing = (id) => {
         submit: dec === 'approved' ? 'Approve' : 'Reject', submitTone: dec === 'approved' ? 'green' : 'redfill', onSubmit: v => act('drawing_vote', { id, decision: dec, note: v.note }, 'Saved') }); });
     const on = (sel, fn) => { const el = $(sel, root); if (el) el.onclick = fn; };
     on('#push', () => act('drawing_push', { id }, 'Pushed to builder'));
-    on('#accept', () => openForm({ title: 'Accept drawing', intro: esc(T('By accepting you confirm you received and understood this drawing and can build it.')), fields: [{ k: 'note', label: 'Remark (optional)', type: 'textarea' }], submit: 'Accept', submitTone: 'green', onSubmit: v => act('drawing_builder', { id, decision: 'accepted', note: v.note }, 'Accepted') }));
+    on('#accept', () => openForm({ title: 'Acknowledge & accept drawing', introTone: 'warn',
+      intro: '<b>' + esc(d.title) + ' · Rev ' + esc(d.rev) + '</b><br>' + esc(T('This is your formal acknowledgement. It is recorded with your name and time and cannot be undone.')),
+      fields: [{ k: 'agree', type: 'check', req: true, reqMsg: 'Tick the box to confirm you agree to and accept this drawing.', checkLabel: T('I have received and understood this drawing, and I agree to and accept it for construction.') },
+        { k: 'note', label: 'Remark (optional)', type: 'textarea' }],
+      submit: 'Acknowledge & accept', submitTone: 'green', onSubmit: v => act('drawing_builder', { id, decision: 'accepted', agree: v.agree === true, note: v.note }, 'Acknowledged and accepted') }));
+    on('#vtog', () => act('drawing_vastu', { id, need: d.vastu === 'na' }, 'Saved'));
     on('#object', () => openForm({ title: 'Raise objection on drawing', fields: [{ k: 'note', label: 'What is the problem?', type: 'textarea', req: true }, { k: 'photos', label: 'Site photos (optional)', type: 'photos' }], submit: 'Send objection', submitTone: 'redfill', onSubmit: v => act('drawing_builder', { id, decision: 'objected', note: v.note, photos: v.photos }, 'Objection sent') }));
     on('#clarify', () => openForm({ title: 'Clarify objection', intro: esc(T('Use this when no drawing change is needed. To change the drawing, issue a new revision instead.')), fields: [{ k: 'note', label: 'Clarification', type: 'textarea', req: true }, { k: 'photos', label: 'Sketch or photo (optional)', type: 'photos' }], submit: 'Send to builder', onSubmit: v => act('drawing_clarify', { id, note: v.note, photos: v.photos }, 'Sent') }));
     on('#newrev', () => drawingForm(d.group));
@@ -1131,7 +1138,7 @@ function progressFacts(from, to, subs) {
     return { name: m.name, unit: m.unit, received: rec, used };
   }).filter(x => x.received || x.used);
   const dw = (D().drawings || []).filter(inS);
-  const drawings = { issued: dw.filter(d => inRange(d.createdAt)), approved: dw.filter(d => inRange(d.ownerAt) && d.owner === 'approved' && d.vastu === 'approved'), pushed: dw.filter(d => inRange(d.pushedAt)), gfc: dw.filter(d => d.builder === 'accepted' && inRange(d.builderAt)), objections: dw.filter(d => d.builder === 'objected' && inRange(d.builderAt)) };
+  const drawings = { issued: dw.filter(d => inRange(d.createdAt)), approved: dw.filter(d => inRange(d.ownerAt) && d.owner === 'approved' && (d.vastu === 'approved' || d.vastu === 'na')), pushed: dw.filter(d => inRange(d.pushedAt)), gfc: dw.filter(d => d.builder === 'accepted' && inRange(d.builderAt)), objections: dw.filter(d => d.builder === 'objected' && inRange(d.builderAt)) };
   const iss = (D().issues || []).filter(inS);
   const issues = { raised: iss.filter(i => inRange(i.createdAt)), closed: iss.filter(i => inRange(i.closedAt)), open: iss.filter(i => i.status !== 'closed') };
   const extra = (D().extrawork || []).filter(x => inS(x) && inRange(x.createdAt));
@@ -1160,7 +1167,7 @@ function progressView(from, to, subs, savedId) {
     <section class="card"><h3 style="font-size:17px;margin-bottom:6px">${T('Work done')}</h3>${F.tasks.length ? `<div class="scroll"><table class="t"><thead><tr><th>${T('Date')}</th><th>${T('Where')}</th><th>${T('Task')}</th><th>${T('Status')}</th></tr></thead><tbody>${F.tasks.map(t => `<tr><td style="white-space:nowrap">${esc(fdate(t.date))}</td><td>${esc(SP(t.sub))}</td><td>${esc(t.text)}</td><td>${esc(T({ done: 'Done', half: 'Half', not: 'Not done' }[t.status] || 'Planned'))}</td></tr>`).join('')}</tbody></table></div>` : `<div class="sub">${T('No tasks in this period.')}</div>`}
       ${F.reps.filter(r => r.attention).map(r => `<div class="alert warn" style="margin-top:8px"><b>${esc(fdate(r.date))}:</b> ${esc(r.attention)}</div>`).join('')}</section>
     <section class="card"><h3 style="font-size:17px;margin-bottom:6px">${T('Materials')}</h3>${F.mats.length ? `<table class="t"><thead><tr><th>${T('Material')}</th><th class="num">${T('Received')}</th><th class="num">${T('Used')}</th></tr></thead><tbody>${F.mats.map(m => `<tr><td>${esc(m.name)}</td><td class="num">${fmtN(m.received)} ${esc(m.unit)}</td><td class="num">${fmtN(m.used)} ${esc(m.unit)}</td></tr>`).join('')}</tbody></table>` : `<div class="sub">—</div>`}</section>
-    <section class="card"><h3 style="font-size:17px;margin-bottom:6px">${T('Drawings & approvals')}</h3><div class="kv"><div><div class="k">${T('Issued')}</div><b>${F.drawings.issued.length}</b></div><div><div class="k">${T('Approved by vastu & owner')}</div><b>${F.drawings.approved.length}</b></div><div><div class="k">${T('Pushed to builder')}</div><b>${F.drawings.pushed.length}</b></div><div><div class="k">${T('Good for construction')}</div><b>${F.drawings.gfc.length}</b></div><div><div class="k">${T('Builder objections')}</div><b>${F.drawings.objections.length}</b></div><div><div class="k">${T('Extra work flagged')}</div><b>${F.extra.length}</b></div></div></section>
+    <section class="card"><h3 style="font-size:17px;margin-bottom:6px">${T('Drawings & approvals')}</h3><div class="kv"><div><div class="k">${T('Issued')}</div><b>${F.drawings.issued.length}</b></div><div><div class="k">${T('Approved')}</div><b>${F.drawings.approved.length}</b></div><div><div class="k">${T('Pushed to builder')}</div><b>${F.drawings.pushed.length}</b></div><div><div class="k">${T('Good for construction')}</div><b>${F.drawings.gfc.length}</b></div><div><div class="k">${T('Builder objections')}</div><b>${F.drawings.objections.length}</b></div><div><div class="k">${T('Extra work flagged')}</div><b>${F.extra.length}</b></div></div></section>
     <section class="card"><h3 style="font-size:17px;margin-bottom:6px">${T('Issues')}</h3><div class="kv"><div><div class="k">${T('Raised')}</div><b>${F.issues.raised.length}</b></div><div><div class="k">${T('Closed')}</div><b>${F.issues.closed.length}</b></div><div><div class="k">${T('Still open')}</div><b>${F.issues.open.length}</b></div></div>
       ${F.issues.open.slice(0, 10).map(i => `<div class="row"><span class="grow">${esc(SP(i.sub))} · ${esc(i.title)}</span>${tag(i.severity, i.severity === 'High' ? 'red' : 'amber')}</div>`).join('')}</section>
     <section class="card"><h3 style="font-size:17px;margin-bottom:8px">${T('Photos')} (${F.photos.length})</h3>${F.photos.length ? `<div class="gallery">${F.photos.map(p => `<figure><a href="${driveView(p.id)}" target="_blank" rel="noopener"><img loading="lazy" src="${driveThumb(p.id, 500)}" alt=""></a><figcaption>${esc(p.cap)}</figcaption></figure>`).join('')}</div>` : `<div class="sub">${T('No photos in this period.')}</div>`}</section>
