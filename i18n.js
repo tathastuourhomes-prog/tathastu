@@ -1,5 +1,6 @@
 /* Hindi translations. English text is the key; anything missing simply shows in English. */
 self.TT_HI = {
+  'Saving…': 'सेव हो रहा है…',
   'Waiting for approval': 'मंज़ूरी का इंतज़ार', 'With builder: acknowledge or object': 'बिल्डर के पास: स्वीकृति या आपत्ति',
   'The new revision goes for approval again.': 'नया संशोधन फिर से मंज़ूरी के लिए जाएगा।',
   'It goes to the approving owner (and the vastu consultant if ticked). After approval, you push it to the builder.': 'यह मंज़ूरी देने वाले मालिक (और टिक करने पर वास्तु सलाहकार) को जाएगी। मंज़ूरी के बाद आप इसे बिल्डर को भेजेंगे।',
