@@ -164,7 +164,7 @@ function updateBadge() {
 }
 const PTYPE = {
   drawing: ['Drawing', 'blue'], extrawork: ['Extra work', 'orange'], delivery: ['Material', 'red'], issue: ['Issue', 'red'],
-  query: ['Query', 'blue'], suggestion: ['Suggestion', 'purple'], change: ['Change', 'amber'], approval: ['Approval', 'green'], report: ['Daily report', 'gray']
+  query: ['Query', 'blue'], suggestion: ['Suggestion', 'purple'], change: ['Change', 'amber'], approval: ['Approval', 'green'], report: ['Daily report', 'gray'], job: ['Job', 'orange']
 };
 function pendingRow(p, showWho) {
   const [lbl, tone] = PTYPE[p.type] || ['Item', 'gray'];
@@ -378,14 +378,14 @@ const NAV = [
   ['home', 'My work', 'home'], ['reports', 'Reports', 'report'], ['materials', 'Materials', 'box'], ['chat', 'Messages', 'chat'], ['more', 'More', 'menu']
 ];
 const SECTIONS = [
-  ['drawings', 'Drawings', 'draw'], ['approvals', 'Approvals', 'check'], ['issues', 'Issues & objections', 'warn'], ['queries', 'Queries', 'q'],
+  ['jobs', 'Jobs for builder', 'check'], ['drawings', 'Drawings', 'draw'], ['approvals', 'Approvals', 'check'], ['issues', 'Issues & objections', 'warn'], ['queries', 'Queries', 'q'],
   ['suggestions', 'Suggestions', 'bulb'], ['extrawork', 'Extra work', 'plus'], ['changes', 'Change register', 'swap'], ['approved', 'Approved materials', 'list'],
   ['contacts', 'Contacts', 'people'], ['documents', 'Documents', 'doc'], ['progress', 'Progress report', 'chart'], ['assistant', 'Assistant', 'spark'],
   ['settings', 'Settings', 'gear']
 ];
 function sectionCount(key) {
   const mine = myPending();
-  const map = { drawings: 'drawing', approvals: 'approval', issues: 'issue', queries: 'query', suggestions: 'suggestion', extrawork: 'extrawork', changes: 'change', approved: 'delivery' };
+  const map = { jobs: 'job', drawings: 'drawing', approvals: 'approval', issues: 'issue', queries: 'query', suggestions: 'suggestion', extrawork: 'extrawork', changes: 'change', approved: 'delivery' };
   return map[key] ? mine.filter(p => p.type === map[key]).length : 0;
 }
 function shell(route, inner, opts) {
@@ -486,6 +486,81 @@ function bindLogin() {
 }
 
 /* ------------------------------------------------------------------ HOME / MY WORK */
+/* ------------------------------------------------------------------ JOBS (work assigned to the builder) */
+const JSTAT = { open: ['To do', 'amber'], reopened: ['Reopened: not complete', 'red'], done: ['Done: to check', 'blue'], closed: ['Checked & closed', 'green'], cancelled: ['Cancelled', 'gray'] };
+const canAssignJob = () => !isRole('builder');
+const jobOpen = j => j.status === 'open' || j.status === 'reopened';
+const jobLate = j => jobOpen(j) && j.due && j.due < localDate();
+function jobRow(j, quick) {
+  const [sl, st] = JSTAT[j.status] || [j.status, 'gray'];
+  return `<div class="row" style="align-items:center"><span class="bar b-${j.priority === 'Urgent' || jobLate(j) ? 'red' : jobOpen(j) ? 'orange' : st}"></span>
+    <a class="grow" href="#job/${j.id}" style="text-decoration:none;color:inherit"><span class="t" style="display:block">${esc(j.title)}</span>
+      <span class="s">${esc(SP(j.sub))} · ${T('from')} ${esc(U(j.by).name)}${j.due ? ' · ' + T('due by') + ' ' + esc(fdate(j.due)) : ''}</span><br>
+      ${tag(sl, st)}${j.priority === 'Urgent' ? ' ' + tag('Urgent', 'red') : ''}${jobLate(j) ? ' ' + tag('Overdue', 'red') : ''}</a>
+    ${quick && isRole('builder') && jobOpen(j) ? `<button class="btn green small" data-jobdone="${j.id}">${T('Done')} ✓</button>` : ''}</div>`;
+}
+function jobsCard() {
+  const open = (D().jobs || []).filter(inSub).filter(jobOpen).sort((a, b) => (b.priority === 'Urgent') - (a.priority === 'Urgent') || String(a.due || '9').localeCompare(String(b.due || '9')));
+  const toCheck = (D().jobs || []).filter(inSub).filter(j => j.status === 'done');
+  return `<section class="card"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+      <div><h2 style="font-size:19px">${T('Jobs for builder')}</h2><div class="sub">${open.length} ${T('to do')}${toCheck.length ? ' · ' + toCheck.length + ' ' + T('done, to check') : ''}</div></div>
+      <div class="btns" style="margin:0">${canAssignJob() ? `<button class="btn small" data-newjob>+ ${T('Assign job')}</button>` : ''}<a class="btn ghost small" href="#jobs">${T('All jobs')}</a></div></div>
+    ${open.length ? open.slice(0, 8).map(j => jobRow(j, true)).join('') : `<div class="empty">${T('No open jobs.')}</div>`}</section>`;
+}
+function bindJobs(root) {
+  $$('[data-newjob]', root).forEach(b => b.onclick = () => jobForm());
+  $$('[data-jobdone]', root).forEach(b => b.onclick = ev => { ev.preventDefault(); jobDoneForm(b.dataset.jobdone); });
+}
+function jobForm() {
+  openForm({ title: 'Assign job to builder', values: { sub: defSub(), priority: 'Normal' },
+    intro: esc(T('It shows on the builder\'s dashboard. He marks it done when finished, and you check it.')),
+    fields: [{ k: 'sub', label: 'Where', type: 'select', options: subOptions(true) }, { k: 'title', label: 'Job', req: true, placeholder: 'e.g. Shift kitchen window 1 ft to the left' },
+      { k: 'details', label: 'Details', type: 'textarea' }, { k: 'due', label: 'Complete by (optional)', type: 'date' },
+      { k: 'priority', label: 'Priority', type: 'seg', options: [['Low', 'Low'], ['Normal', 'Normal'], ['Urgent', 'Urgent']] },
+      { k: 'files', label: 'Sketch, drawing or photo (optional)', type: 'files' }],
+    submit: 'Assign to builder', onSubmit: v => act('job_create', v, 'Job sent to builder') });
+}
+function jobDoneForm(id) {
+  const j = (D().jobs || []).find(x => x.id === id); if (!j) return;
+  openForm({ title: 'Mark job done', intro: '<b>' + esc(j.title) + '</b>',
+    fields: [{ k: 'agree', type: 'check', req: true, reqMsg: 'Tick the box to confirm the job is completed.', checkLabel: T('This job is completed as asked.') },
+      { k: 'photos', label: 'Photo of the finished work', type: 'photos' }, { k: 'note', label: 'Note (optional)', type: 'textarea' }],
+    submit: 'Mark done', submitTone: 'green', onSubmit: v => act('job_done', { id, agree: v.agree === true, photos: v.photos, note: v.note }, 'Marked done') });
+}
+ROUTES.jobs = (arg) => {
+  const tab = arg === '~done' ? 'done' : arg === '~closed' ? 'closed' : 'open';
+  const all = (D().jobs || []).filter(inSub);
+  const pick = t => all.filter(j => t === 'open' ? jobOpen(j) : t === 'done' ? j.status === 'done' : j.status === 'closed' || j.status === 'cancelled');
+  return { chips: true, html: listPage({ route: 'jobs', title: 'Jobs for builder', sub: 'Work assigned to the builder by owners, architect or vastu consultant',
+    tabs: [['open', T('To do') + ' ' + pick('open').length], ['done', T('Done, to check') + ' ' + pick('done').length], ['closed', 'Closed']], tab,
+    add: canAssignJob() ? `<button class="btn" data-newjob>+ ${T('Assign job')}</button>` : '', rows: newest(pick(tab)).map(j => jobRow(j, true)), empty: 'No jobs here.' }),
+    bind: bindJobs };
+};
+ROUTES.job = (id) => {
+  const j = (D().jobs || []).find(x => x.id === id); if (!j) return notFound();
+  const [sl, st] = JSTAT[j.status] || [j.status, 'gray'];
+  const checker = (me().id === j.by || isOwner());
+  return { html: `<div class="stack">${header(j.title, tag(sl, st) + ' ' + tag(SP(j.sub)) + (j.priority === 'Urgent' ? ' ' + tag('Urgent', 'red') : '') + (jobLate(j) ? ' ' + tag('Overdue', 'red') : ''), T('Job for builder') + ' · ' + T('from') + ' ' + esc(U(j.by).name) + ' · ' + esc(ftime(j.createdAt)))}
+    <section class="card"><div class="kv"><div><div class="k">${T('Complete by')}</div>${j.due ? esc(fdate(j.due)) : '—'}</div><div><div class="k">${T('Priority')}</div>${esc(T(j.priority || 'Normal'))}</div><div><div class="k">${T('Updated')}</div>${esc(ago(j.updatedAt))}</div></div>
+      ${j.details ? `<p style="margin:10px 0">${esc(j.details)}</p>` : ''}${thumbs(j.files)}</section>
+    ${j.doneAt ? `<section class="card"><h3 style="font-size:17px;margin-bottom:6px">${T('Marked done by')} ${esc(U(j.doneBy).name)} · ${esc(ftime(j.doneAt))}</h3>${j.doneNote ? `<p style="margin:0 0 8px">${esc(j.doneNote)}</p>` : ''}${thumbs(j.donePhotos)}</section>` : ''}
+    ${j.status === 'closed' ? `<div class="alert good"><b>${T('Checked & closed')}</b> · ${esc(U(j.checkedBy).name)} · ${esc(ftime(j.checkedAt))}${j.checkNote ? '<br>' + esc(j.checkNote) : ''}</div>` : ''}
+    ${j.status === 'cancelled' ? `<div class="alert info">${T('Cancelled')} · ${esc(U(j.checkedBy).name)}${j.checkNote ? ': ' + esc(j.checkNote) : ''}</div>` : ''}
+    <div class="btns">
+      ${isRole('builder') && jobOpen(j) ? `<button class="btn green" data-jobdone="${j.id}">${T('Mark done')} ✓</button>` : ''}
+      ${checker && j.status === 'done' ? `<button class="btn red" id="jreopen">${T('Not complete')}</button><button class="btn green" id="jok">${T('Checked, close')}</button>` : ''}
+      ${checker && jobOpen(j) ? `<button class="btn ghost small" id="jcancel">${T('Cancel job')}</button>` : ''}
+    </div>
+    <div class="btns">${waButton('Tathastu job for builder (' + SP(j.sub) + '): ' + j.title + (j.due ? ' — by ' + j.due : '') + '. ' + T('Status') + ': ' + T(sl))}</div>
+    ${commentsBlock('job', j.id)}</div>`,
+    bind(root) {
+      bindJobs(root);
+      const on = (sel, fn) => { const el = $(sel, root); if (el) el.onclick = fn; };
+      on('#jok', () => act('job_check', { id, decision: 'ok' }, 'Closed'));
+      on('#jreopen', () => openForm({ title: 'Not complete', fields: [{ k: 'note', label: 'What is still pending', type: 'textarea', req: true }, { k: 'photos', label: 'Photos', type: 'photos' }], submit: 'Send back to builder', submitTone: 'redfill', onSubmit: v => act('job_check', { id, decision: 'reopen', note: v.note, photos: v.photos }, 'Sent back to builder') }));
+      on('#jcancel', () => openForm({ title: 'Cancel job', fields: [{ k: 'note', label: 'Reason (optional)', type: 'textarea' }], submit: 'Cancel job', submitTone: 'redfill', onSubmit: v => act('job_check', { id, decision: 'cancel', note: v.note }, 'Job cancelled') }));
+    } };
+};
 ROUTES.home = () => {
   const d = D(), mine = myPending().filter(inSub), all = (d.pending || []).filter(inSub);
   const hr = new Date().getHours(), greet = hr < 12 ? 'Good morning' : hr < 17 ? 'Good afternoon' : 'Good evening';
@@ -508,12 +583,14 @@ ROUTES.home = () => {
     </div>
     ${exp.map(x => `<a class="alert ${x.days < 0 ? 'bad' : 'warn'}" style="display:block;text-decoration:none;color:inherit" href="#materials"><b>${T('Expiry alert')}:</b> ${esc(x.b.remaining)} ${esc(x.m.unit)} ${esc(x.m.name)} ${esc(x.b.make)} ${x.days < 0 ? T('expired on') : T('expire on')} ${esc(fdate(x.b.expiry))}${x.days >= 0 ? ' (' + x.days + ' ' + T('days') + ')' : ''}</a>`).join('')}
     ${offList.length ? `<a class="alert bad" style="display:block;text-decoration:none;color:inherit" href="#delivery/${offList[0].id}"><b>${T('Not on approved list')}:</b> ${offList.length} ${T('deliveries waiting for owner decision')}</a>` : ''}
+    ${isRole('builder') ? jobsCard() : ''}
     <div class="cols">
       <section class="card"><h2 style="font-size:19px">${T('Waiting on you')}</h2>
         ${mine.length ? mine.map(p => pendingRow(p, false)).join('') : `<div class="empty">${T('All clear.')} ✓</div>`}</section>
       <section class="card"><h2 style="font-size:19px">${T('Pending approvals & pendencies')}</h2><div class="sub">${T('Everything open in the project and who it is waiting on')}</div>
         ${others.length ? others.slice(0, 25).map(p => pendingRow(p, true)).join('') : `<div class="empty">${T('Nothing else pending.')}</div>`}</section>
     </div>
+    ${isRole('builder') ? '' : jobsCard()}
     <div class="cols">
       ${todayCard(rep)}
       <section class="card"><h2 style="font-size:19px;margin-bottom:6px">${T('Sub-projects')}</h2>
@@ -528,6 +605,7 @@ ROUTES.home = () => {
     bind(root) {
       $$('[data-pick]', root).forEach(a => a.onclick = e => { e.preventDefault(); S.sub = a.dataset.pick; store.set('sub', S.sub); render(); });
       bindPush(root);
+      bindJobs(root);
     } };
 };
 function todayCard(rep) {
