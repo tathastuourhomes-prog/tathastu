@@ -1,5 +1,18 @@
 /* Hindi translations. English text is the key; anything missing simply shows in English. */
 self.TT_HI = {
+  'Waiting for approval': 'मंज़ूरी का इंतज़ार', 'With builder: acknowledge or object': 'बिल्डर के पास: स्वीकृति या आपत्ति',
+  'The new revision goes for approval again.': 'नया संशोधन फिर से मंज़ूरी के लिए जाएगा।',
+  'It goes to the approving owner (and the vastu consultant if ticked). After approval, you push it to the builder.': 'यह मंज़ूरी देने वाले मालिक (और टिक करने पर वास्तु सलाहकार) को जाएगी। मंज़ूरी के बाद आप इसे बिल्डर को भेजेंगे।',
+  'Needs vastu consultant approval': 'वास्तु सलाहकार की मंज़ूरी चाहिए', 'Untick for drawings vastu does not need to see, e.g. structural, electrical or plumbing.': 'जिन ड्रॉइंग को वास्तु को देखने की ज़रूरत नहीं (जैसे स्ट्रक्चर, बिजली, प्लंबिंग), उनके लिए टिक हटा दें।',
+  'not needed for this drawing': 'इस ड्रॉइंग के लिए ज़रूरी नहीं', 'Builder acknowledgement': 'बिल्डर की स्वीकृति', 'agreed and accepted for construction': 'निर्माण के लिए सहमत और स्वीकार',
+  'Also ask vastu approval': 'वास्तु की मंज़ूरी भी माँगें', 'Vastu not needed': 'वास्तु ज़रूरी नहीं',
+  'Approved, and acknowledged by the builder as agreed and accepted': 'मंज़ूर, और बिल्डर ने सहमति और स्वीकृति दर्ज की',
+  'Acknowledge & accept drawing': 'ड्रॉइंग की स्वीकृति दें', 'Acknowledge & accept': 'स्वीकृति दें',
+  'This is your formal acknowledgement. It is recorded with your name and time and cannot be undone.': 'यह आपकी औपचारिक स्वीकृति है। यह आपके नाम और समय के साथ दर्ज होगी और वापस नहीं ली जा सकती।',
+  'I have received and understood this drawing, and I agree to and accept it for construction.': 'मुझे यह ड्रॉइंग मिल गई है और मैंने इसे समझ लिया है, और मैं निर्माण के लिए इससे सहमत हूँ और इसे स्वीकार करता हूँ।',
+  'Tick the box to confirm you agree to and accept this drawing.': 'सहमति और स्वीकृति के लिए बॉक्स पर टिक करें।', 'Please tick the box to continue.': 'आगे बढ़ने के लिए बॉक्स पर टिक करें।',
+  'Acknowledged and accepted': 'स्वीकृति दर्ज हो गई', 'Acknowledge & accept, or object': 'स्वीकृति दें या आपत्ति करें',
+  'Architect issues → owner (and vastu if needed) approve → pushed to builder → builder acknowledges': 'आर्किटेक्ट जारी करें → मालिक (और ज़रूरत हो तो वास्तु) मंज़ूर करें → बिल्डर को भेजें → बिल्डर स्वीकृति दे',
   'A newer revision exists.': 'इसका नया संशोधन (revision) मौजूद है।',
   'About': 'किस बारे में', 'About drawing': 'ड्रॉइंग के बारे में', 'Accept': 'स्वीकार करें', 'Accept drawing': 'ड्रॉइंग स्वीकार करें',
   'Accept or object': 'स्वीकार करें या आपत्ति दर्ज करें', 'Accepted': 'स्वीकृत', 'accepted': 'स्वीकृत', 'Achieved': 'काम पूरा हुआ', 'Achieved today': 'आज क्या पूरा हुआ',
