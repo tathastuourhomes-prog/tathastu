@@ -1,5 +1,17 @@
 /* Hindi translations. English text is the key; anything missing simply shows in English. */
 self.TT_HI = {
+  'Jobs for builder': 'बिल्डर के काम', 'Job for builder': 'बिल्डर का काम', 'Assign job': 'काम सौंपें', 'All jobs': 'सभी काम', 'to do': 'करने हैं', 'done, to check': 'पूरे, जाँच बाकी',
+  'No open jobs.': 'कोई खुला काम नहीं।', 'To do': 'करना है', 'Done, to check': 'पूरा, जाँच बाकी', 'Reopened: not complete': 'दोबारा खोला: अधूरा', 'Done: to check': 'पूरा: जाँच बाकी',
+  'Checked & closed': 'जाँचा और बंद', 'Cancelled': 'रद्द', 'Overdue': 'देरी', 'Urgent': 'ज़रूरी', 'from': 'से', 'due by': 'अंतिम तिथि',
+  'Assign job to builder': 'बिल्डर को काम सौंपें', 'Job': 'काम', 'Complete by (optional)': 'कब तक (वैकल्पिक)', 'Priority': 'प्राथमिकता', 'Normal': 'सामान्य',
+  'Sketch, drawing or photo (optional)': 'स्केच, ड्रॉइंग या फ़ोटो (वैकल्पिक)', 'Assign to builder': 'बिल्डर को सौंपें', 'Job sent to builder': 'काम बिल्डर को भेज दिया',
+  "It shows on the builder's dashboard. He marks it done when finished, and you check it.": 'यह बिल्डर के डैशबोर्ड पर दिखेगा। पूरा होने पर वह इसे पूरा मार्क करेगा, फिर आप जाँचेंगे।',
+  'Mark job done': 'काम पूरा मार्क करें', 'This job is completed as asked.': 'यह काम कहे अनुसार पूरा हो गया है।', 'Photo of the finished work': 'पूरे काम की फ़ोटो',
+  'Mark done': 'पूरा मार्क करें', 'Marked done': 'पूरा मार्क किया', 'Marked done by': 'पूरा मार्क किया', 'Complete by': 'कब तक', 'Not complete': 'अधूरा है',
+  'Cancel job': 'काम रद्द करें', 'What is still pending': 'क्या बाकी है', 'Send back to builder': 'बिल्डर को वापस भेजें', 'Sent back to builder': 'बिल्डर को वापस भेजा',
+  'Job cancelled': 'काम रद्द', 'Work assigned to the builder by owners, architect or vastu consultant': 'मालिक, आर्किटेक्ट या वास्तु सलाहकार द्वारा बिल्डर को सौंपा गया काम',
+  'No jobs here.': 'यहाँ कोई काम नहीं।', 'Complete job': 'काम पूरा करें', 'Check completed job': 'पूरा काम जाँचें', 'Job reopened: complete it': 'काम दोबारा खुला: पूरा करें',
+  'Tick the box to confirm the job is completed.': 'काम पूरा होने की पुष्टि के लिए बॉक्स पर टिक करें।',
   'Add finalised drawing': 'अंतिम ड्रॉइंग जोड़ें', 'Add finalised revision': 'अंतिम संशोधन जोड़ें', 'Approve and add': 'मंज़ूर करें और जोड़ें',
   'For drawings that are already final. It is recorded as approved by you, with no approval round.': 'जो ड्रॉइंग पहले से अंतिम हैं उनके लिए। यह आपकी मंज़ूरी के साथ दर्ज होगी, अलग मंज़ूरी की ज़रूरत नहीं।',
   'Next step': 'अगला कदम', 'Send to builder to accept': 'बिल्डर को स्वीकृति के लिए भेजें', 'Already in use at site': 'साइट पर पहले से इस्तेमाल में',
