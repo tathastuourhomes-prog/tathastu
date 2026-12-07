@@ -1,5 +1,5 @@
 /* Tathastu service worker: offline app shell + phone notifications (Firebase Cloud Messaging) */
-const CACHE = 'tathastu-v1.0.2';
+const CACHE = 'tathastu-v1.0.3';
 const SHELL = ['./', 'index.html', 'app.css', 'app.js', 'i18n.js', 'config.js', 'manifest.json',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png', 'icons/badge-72.png'];
 
@@ -29,7 +29,7 @@ self.addEventListener('install', function (e) {
 });
 self.addEventListener('activate', function (e) {
   e.waitUntil(caches.keys().then(function (keys) {
-    return Promise.all(keys.filter(function (k) { return k !== CACHE; }).map(function (k) { return caches.delete(k); }));
+    return Promise.all(keys.filter(function (k) { return k !== CACHE && k !== 'tathastu-login'; }).map(function (k) { return caches.delete(k); }));
   }).then(function () { return self.clients.claim(); }));
 });
 // Network first for the app's own files (so updates arrive), cache as fallback when offline.
