@@ -630,7 +630,8 @@ function todayCard(rep) {
 /* ------------------------------------------------------------------ PUSH NOTIFICATIONS */
 const isIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const isStandalone = () => window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
-const pushSupported = () => 'Notification' in self && 'serviceWorker' in navigator && 'PushManager' in self && CFG.FIREBASE && CFG.FIREBASE.apiKey;
+const pushSupported = () => 'Notification' in self && 'serviceWorker' in navigator && 'PushManager' in self && !!(S.data && S.data.vapidPublic);
+const b64uBytes = s => { const b = atob(s.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((s.length + 3) % 4)); return Uint8Array.from(b, c => c.charCodeAt(0)); };
 function pushPrompt() {
   if (!pushSupported() || !D().pushReady) return '';
   if (Notification.permission === 'granted' && store.get('pushOk', false)) return '';
@@ -645,14 +646,13 @@ async function enablePush(fromTap) {
     if (!pushSupported()) { if (fromTap) toast(isIOS() && !isStandalone() ? T('First add Tathastu to the Home Screen, then open it from the icon.') : T('Notifications are not available on this phone.'), 4000); return; }
     const perm = await Notification.requestPermission();
     if (perm !== 'granted') { store.set('pushDeniedSeen', false); if (fromTap) toast(T('Notifications not allowed.')); render(); return; }
-    if (!fbLoaded) fbLoaded = loadScript('https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js').then(() => loadScript('https://www.gstatic.com/firebasejs/10.14.1/firebase-messaging-compat.js'));
-    await fbLoaded;
-    if (!firebase.apps.length) firebase.initializeApp(CFG.FIREBASE);
-    const reg = await navigator.serviceWorker.ready;
-    const token = await firebase.messaging().getToken({ vapidKey: CFG.VAPID_KEY, serviceWorkerRegistration: reg });
-    if (!token) throw new Error(T('Could not get a notification token.'));
-    await api('push_register', { token }, { quiet: true });
-    store.set('pushOk', true); store.set('pushToken', token);
+    // Tathastu's own push (standard web push, no Firebase): the phone subscribes with the server's key.
+    const reg = await navigator.serviceWorker.ready, key = D().vapidPublic;
+    let sub = await reg.pushManager.getSubscription();
+    if (sub && store.get('pushKey', '') !== key) { try { await sub.unsubscribe(); } catch (e) {} sub = null; }
+    if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64uBytes(key) });
+    await api('push_register', { sub: sub.toJSON() }, { quiet: true });
+    store.set('pushOk', true); store.set('pushKey', key);
     if (fromTap) toast(T('Notifications are on.'));
     render();
   } catch (e) { if (fromTap) toast(e.message, 4000); }
