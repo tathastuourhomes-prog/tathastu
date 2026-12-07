@@ -1,5 +1,5 @@
 /* Tathastu service worker: offline app shell + phone notifications (Firebase Cloud Messaging) */
-const CACHE = 'tathastu-v1.0.0';
+const CACHE = 'tathastu-v1.0.2';
 const SHELL = ['./', 'index.html', 'app.css', 'app.js', 'i18n.js', 'config.js', 'manifest.json',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png', 'icons/badge-72.png'];
 
