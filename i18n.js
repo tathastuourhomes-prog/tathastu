@@ -1,5 +1,9 @@
 /* Hindi translations. English text is the key; anything missing simply shows in English. */
 self.TT_HI = {
+  'Phone notifications': 'फ़ोन नोटिफ़िकेशन', 'Turn on again': 'फिर से चालू करें', 'Send me a test': 'मुझे टेस्ट भेजें', 'On for this phone.': 'इस फ़ोन पर चालू है।', 'Off for this phone.': 'इस फ़ोन पर बंद है।',
+  'Open Tathastu from the home-screen icon to use notifications.': 'नोटिफ़िकेशन के लिए Tathastu होम-स्क्रीन आइकन से खोलें।', 'This phone or browser cannot show notifications.': 'यह फ़ोन या ब्राउज़र नोटिफ़िकेशन नहीं दिखा सकता।',
+  'Blocked. Turn on in phone Settings → Notifications → Tathastu.': 'बंद है। फ़ोन की Settings → Notifications → Tathastu में चालू करें।', 'Could not turn on notifications': 'नोटिफ़िकेशन चालू नहीं हो पाए',
+  'Test sent. It should appear in a few seconds.': 'टेस्ट भेजा। कुछ सेकंड में दिखेगा।', 'No phone is turned on yet. Tap Turn on notifications first.': 'अभी कोई फ़ोन चालू नहीं है। पहले "नोटिफ़िकेशन चालू करें" दबाएँ।',
   'Excavation': 'खुदाई', 'PCC': 'PCC', 'Steel binding': 'सरिया बँधाई', 'Shuttering': 'शटरिंग', 'RCC casting': 'RCC ढलाई', 'Brickwork': 'ईंट की चिनाई',
   'Plaster': 'प्लास्टर', 'Curing': 'तराई (पानी)', 'Electrical conduit': 'बिजली पाइप', 'Plumbing lines': 'प्लंबिंग लाइन', 'Waterproofing': 'वॉटरप्रूफ़िंग',
   'Flooring / tiles': 'फ़र्श / टाइल', 'Painting': 'पेंटिंग', 'Material unloading': 'माल उतराई', 'Site cleaning': 'साइट सफ़ाई',
