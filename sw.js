@@ -1,28 +1,33 @@
-/* Tathastu service worker: offline app shell + phone notifications (Firebase Cloud Messaging) */
-const CACHE = 'tathastu-v1.0.4';
+/* Tathastu service worker: offline app shell + phone notifications (own web push, no Firebase) */
+const CACHE = 'tathastu-v1.0.5';
 const SHELL = ['./', 'index.html', 'app.css', 'app.js', 'i18n.js', 'config.js', 'manifest.json',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png', 'icons/badge-72.png'];
 
 importScripts('config.js');
 const CFG = self.TATHASTU_CONFIG || {};
 
-if (CFG.FIREBASE && CFG.FIREBASE.apiKey) {
-  try {
-    importScripts('https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js',
-                  'https://www.gstatic.com/firebasejs/10.14.1/firebase-messaging-compat.js');
-    firebase.initializeApp(CFG.FIREBASE);
-    const messaging = firebase.messaging();
-    messaging.onBackgroundMessage(function (payload) {
-      // Messages carry a "notification" block, which the browser shows by itself.
-      // Only show one ourselves when a message arrives with data alone.
-      if (payload.notification) return;
-      const d = payload.data || {};
-      self.registration.showNotification(d.title || 'Tathastu', {
-        body: d.body || '', icon: 'icons/icon-192.png', badge: 'icons/badge-72.png', data: { link: d.link || '' }
-      });
-    });
-  } catch (e) { /* notifications stay off; the app still works */ }
+// Phone notifications: Tathastu's own web push (no Firebase). A push carries no content;
+// the phone asks Tathastu what is new (using the saved login) and shows the latest item.
+function showNote(n, unread, more) {
+  try { if (self.navigator && self.navigator.setAppBadge) { unread ? self.navigator.setAppBadge(unread) : self.navigator.clearAppBadge(); } } catch (x) {}
+  self.clients.matchAll({ type: 'window' }).then(function (cs) { cs.forEach(function (c) { c.postMessage('refresh'); }); });
+  return self.registration.showNotification(n.title || 'Tathastu', {
+    body: (n.body || '') + (more > 0 ? ' (+' + more + ' more)' : ''), icon: 'icons/icon-192.png', badge: 'icons/badge-72.png',
+    tag: n.id || 'tathastu', renotify: true, data: { link: n.link || '' } });
 }
+self.addEventListener('push', function (e) {
+  let d = null; try { d = e.data ? e.data.json() : null; } catch (x) { d = null; }
+  const fallback = { title: 'Tathastu', body: 'You have a new update.' };
+  if (d && d.title) { e.waitUntil(showNote(d)); return; }
+  e.waitUntil(caches.open('tathastu-login').then(function (c) { return c.match('token'); }).then(function (r) { return r ? r.text() : ''; })
+    .then(function (tok) {
+      if (!tok || !CFG.API_URL) return showNote(fallback);
+      return fetch(CFG.API_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({ action: 'notif_peek', token: tok, payload: {} }) })
+        .then(function (r) { return r.json(); })
+        .then(function (j) { const it = (j && j.items) || []; return it.length ? showNote(it[0], j.unread, (j.unread || 0) - 1) : showNote(fallback); });
+    }).catch(function () { return showNote(fallback); }));
+});
 
 self.addEventListener('install', function (e) {
   e.waitUntil(caches.open(CACHE).then(function (c) { return c.addAll(SHELL); }).then(function () { return self.skipWaiting(); }));
