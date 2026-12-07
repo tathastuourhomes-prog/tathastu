@@ -1176,7 +1176,8 @@ function reportSheet(date, part) {
 
 /* ------------------------------------------------------------------ MATERIALS */
 ROUTES.materials = (arg) => {
-  const tab = (arg || '').replace('~', '') || 'stock';
+  // Stock-left view is switched off (material is in the builder's scope); deliveries and usage stay.
+  let tab = (arg || '').replace('~', '') || 'deliveries'; if (tab === 'stock') tab = 'deliveries';
   let body = '';
   const mats = (D().materials || []).slice().sort((a, b) => a.sort - b.sort);
   if (tab === 'stock') {
@@ -1198,7 +1199,7 @@ ROUTES.materials = (arg) => {
   }
   const canAdd = isRole('builder') || isOwner();
   return { chips: true, html: `<div class="stack"><div class="page-head"><h1>${T('Materials')}</h1>${canAdd ? `<div class="btns"><button class="btn" id="newdel">+ ${T('New delivery')}</button><button class="btn ghost" id="newuse">${T('Record usage')}</button></div>` : ''}</div>
-    <div class="tabs">${[['stock', 'Stock'], ['deliveries', 'Deliveries'], ['used', 'Used']].map(([k, l]) => `<a href="#materials${k === 'stock' ? '' : '/~' + k}" class="${tab === k ? 'on' : ''}">${T(l)}</a>`).join('')}</div>
+    <div class="tabs">${[['deliveries', 'Deliveries'], ['used', 'Used']].map(([k, l]) => `<a href="#materials${k === 'deliveries' ? '' : '/~' + k}" class="${tab === k ? 'on' : ''}">${T(l)}</a>`).join('')}</div>
     ${body}<a class="card" href="#approved" style="display:flex;justify-content:space-between;text-decoration:none"><span><b>${T('Approved materials list')}</b><br><span class="sub">${T('Makes and grades the owners allow')}</span></span><span style="font-size:22px">›</span></a></div>`,
     bind(root) { const a = $('#newdel', root), b = $('#newuse', root); if (a) a.onclick = deliveryForm; if (b) b.onclick = usageForm; } };
 };
