@@ -583,7 +583,7 @@ ROUTES.home = () => {
     </div>
     ${exp.map(x => `<a class="alert ${x.days < 0 ? 'bad' : 'warn'}" style="display:block;text-decoration:none;color:inherit" href="#materials"><b>${T('Expiry alert')}:</b> ${esc(x.b.remaining)} ${esc(x.m.unit)} ${esc(x.m.name)} ${esc(x.b.make)} ${x.days < 0 ? T('expired on') : T('expire on')} ${esc(fdate(x.b.expiry))}${x.days >= 0 ? ' (' + x.days + ' ' + T('days') + ')' : ''}</a>`).join('')}
     ${offList.length ? `<a class="alert bad" style="display:block;text-decoration:none;color:inherit" href="#delivery/${offList[0].id}"><b>${T('Not on approved list')}:</b> ${offList.length} ${T('deliveries waiting for owner decision')}</a>` : ''}
-    ${isRole('builder') ? jobsCard() : ''}
+    ${isRole('builder') ? todayCard(rep) + jobsCard() : ''}
     <div class="cols">
       <section class="card"><h2 style="font-size:19px">${T('Waiting on you')}</h2>
         ${mine.length ? mine.map(p => pendingRow(p, false)).join('') : `<div class="empty">${T('All clear.')} ✓</div>`}</section>
@@ -592,7 +592,7 @@ ROUTES.home = () => {
     </div>
     ${isRole('builder') ? '' : jobsCard()}
     <div class="cols">
-      ${todayCard(rep)}
+      ${isRole('builder') ? '' : todayCard(rep)}
       <section class="card"><h2 style="font-size:19px;margin-bottom:6px">${T('Sub-projects')}</h2>
         ${(d.subprojects || []).map(s => { const iss = (d.issues || []).filter(i => i.sub === s.id && i.status !== 'closed').length;
           const ap = (d.pending || []).filter(p => p.sub === s.id).length;
@@ -606,9 +606,16 @@ ROUTES.home = () => {
       $$('[data-pick]', root).forEach(a => a.onclick = e => { e.preventDefault(); S.sub = a.dataset.pick; store.set('sub', S.sub); render(); });
       bindPush(root);
       bindJobs(root);
+      const rm = $('#morning', root), re = $('#evening', root);
+      if (rm) rm.onclick = () => reportSheet(localDate(), 'morning');
+      if (re) re.onclick = () => reportSheet(localDate(), 'evening');
     } };
 };
 function todayCard(rep) {
+  if (isRole('builder')) {
+    const btns = reportButtons(rep);
+    return `<section class="card"><h2 style="font-size:19px;margin-bottom:8px">${T("Today's site report")}</h2>${btns}</section>`;
+  }
   if (!rep) return `<section class="card"><h2 style="font-size:19px">${T("Today's site report")}</h2><div class="empty">${T('Not filed yet.')}${isRole('builder') ? `<br><br><button class="btn gold" data-go="report/${localDate()}">${T('File morning plan')}</button>` : ''}</div></section>`;
   const w = Object.values(rep.workers || {}).reduce((s, n) => s + (Number(n) || 0), 0);
   const done = (rep.tasks || []).filter(t => t.status === 'done').length;
@@ -1011,54 +1018,160 @@ ROUTES.report = (date) => {
   const canEdit = (isRole('builder') || isOwner()) && daysSince(date) < 3;
   const w = r ? Object.entries(r.workers || {}).filter(([, n]) => Number(n) > 0) : [];
   const total = w.reduce((s, [, n]) => s + Number(n), 0);
-  const tStat = { done: ['Done', 'green'], half: ['Half', 'amber'], not: ['Not done', 'red'], '': ['Planned', 'gray'] };
+  const tStat = TSTAT;
   return { html: `<div class="stack">${header(T('Site report') + ' · ' + fdate(date), r ? (r.eveningAt ? tag('Evening filed', 'green') : tag('Morning plan only', 'amber')) : tag('Not filed', 'red'), r && r.by ? T('by') + ' ' + esc(U(r.by).name) : '')}
-    ${canEdit ? `<div class="tabs"><a href="#" id="morning" class="${r && r.morningAt ? '' : 'on'}">${T('Morning plan')}${r && r.morningAt ? ' ✓' : ''}</a><a href="#" id="evening" class="${r && r.morningAt ? 'on' : ''}">${T('Evening update')}${r && r.eveningAt ? ' ✓' : ''}</a></div>` : ''}
+    ${canEdit ? reportButtons(r) : ''}
     ${!r ? `<div class="empty">${T('No report for this day.')}</div>` : `
     <section class="card"><h3 style="font-size:17px;margin-bottom:8px">${T('Workers on site')}: ${total}</h3>
       <div class="grid3">${w.map(([k, n]) => `<div class="stat"><b>${esc(n)}</b><span>${esc(T(k))}</span></div>`).join('')}</div>
       ${(r.subconsOnSite || []).length ? `<div class="sub" style="margin-top:8px">${T('Sub-contractors on site')}: ${(r.subconsOnSite || []).map(subconName).map(esc).join(', ')}</div>` : ''}</section>
-    <section class="card"><h3 style="font-size:17px;margin-bottom:4px">${T("Today's tasks")}</h3>${(r.tasks || []).map(t => `<div class="row"><span class="grow"><b>${esc(SP(t.sub))}</b> · ${esc(t.text)}</span>${tag(tStat[t.status || ''][0], tStat[t.status || ''][1])}</div>`).join('') || `<div class="sub">—</div>`}</section>
-    ${r.achieved || r.pending || r.attention ? `<section class="card stack" style="gap:8px">${r.achieved ? `<div><div class="sub">${T('Achieved')}</div>${esc(r.achieved)}</div>` : ''}${r.pending ? `<div><div class="sub">${T('Pending work')}</div>${esc(r.pending)}</div>` : ''}${r.attention ? `<div class="alert warn"><b>${T('Needs attention')}:</b> ${esc(r.attention)}</div>` : ''}</section>` : ''}
+    <section class="card"><h3 style="font-size:17px;margin-bottom:4px">${T("Today's tasks")}</h3>${(r.tasks || []).map(t => `<div class="row"><span class="grow"><b>${esc(SP(t.sub))}</b> · ${esc(T(t.text))}</span>${tag(tStat[t.status || ''][0], tStat[t.status || ''][1])}</div>`).join('') || `<div class="sub">—</div>`}</section>
+    ${r.attention ? `<div class="alert warn"><b>${T('Needs attention')}:</b> ${esc(r.attention)}</div>` : ''}
+    ${r.achieved || r.pending ? `<section class="card stack" style="gap:8px">${r.achieved ? `<div><div class="sub">${T('Achieved')}</div><div style="white-space:pre-line">${esc(r.achieved)}</div></div>` : ''}${r.pending ? `<div><div class="sub">${T('Pending work')}</div><div style="white-space:pre-line">${esc(r.pending)}</div></div>` : ''}</section>` : ''}
+    <div class="btns">${waButton(reportText(r))}</div>
     ${(r.used || []).length ? `<section class="card"><h3 style="font-size:17px;margin-bottom:4px">${T('Material used today')}</h3>${r.used.map(u => `<div class="row"><span class="grow">${esc(MAT(u.material).name)} · ${esc(SP(u.sub))}</span><b>${esc(u.qty)} ${esc(MAT(u.material).unit)}</b></div>`).join('')}</section>` : ''}
     ${(r.photos || []).length ? `<section class="card"><h3 style="font-size:17px;margin-bottom:8px">${T('Site photos')}</h3>${thumbs(r.photos)}</section>` : ''}
     ${commentsBlock('report', r.date)}`}</div>`,
     bind(root) {
       const m = $('#morning', root), e = $('#evening', root);
-      if (m) m.onclick = ev => { ev.preventDefault(); morningForm(date, r); };
-      if (e) e.onclick = ev => { ev.preventDefault(); eveningForm(date, r); };
+      if (m) m.onclick = ev => { ev.preventDefault(); reportSheet(date, 'morning'); };
+      if (e) e.onclick = ev => { ev.preventDefault(); reportSheet(date, 'evening'); };
     } };
 };
-function morningForm(date, r) {
-  const subs = (D().subcons || []);
-  openForm({ title: 'Morning plan', values: { tasks: r ? r.tasks : [], subconsOnSite: r ? r.subconsOnSite : [] },
-    fields: WORKER_TYPES.map(k => ({ k: 'w_' + k, label: k, type: 'number', min: 0 })).concat([
-      ...(subs.length ? [{ k: 'subconsOnSite', label: 'Sub-contractors on site today', type: 'multi', options: subs.map(s => [s.id, s.trade + ' · ' + s.name]) }] : []),
-      { k: 'tasks', label: "Today's tasks", type: 'lines', addLabel: 'Add task',
-        line: t => `<select class="in" style="flex:0 0 38%">${subOptions(true).map(o => `<option value="${esc(o[0])}"${o[0] === (t.sub || defSub()) ? ' selected' : ''}>${esc(T(o[1]))}</option>`).join('')}</select><input class="in" placeholder="${esc(T('Task'))}" value="${esc(t.text || '')}">`,
-        read: l => { const [s, i] = $$('select,input', l); return i.value.trim() ? { sub: s.value, text: i.value.trim(), status: '' } : null; } }]),
-    onOpen(root) { WORKER_TYPES.forEach(k => { const el = $('#f_w_' + k, root); if (el && r && r.workers) el.value = r.workers[k] || ''; }); $$('.grid-w', root); },
-    submit: 'Save morning plan', onSubmit: v => {
-      const workers = {}; WORKER_TYPES.forEach(k => { if (Number(v['w_' + k]) > 0) workers[k] = Number(v['w_' + k]); });
-      return act('report_save', { date, part: 'morning', workers, tasks: v.tasks, subconsOnSite: v.subconsOnSite || [] }, 'Morning plan saved');
-    } });
+// Two big buttons: morning plan, then evening update. The next one to do is highlighted.
+function reportButtons(r) {
+  const m = r && r.morningAt, e = r && r.eveningAt;
+  return `<div class="rbtns"><button type="button" id="morning" class="rbtn ${m ? 'done' : 'next'}"><span class="ri">${m ? '✓' : '1'}</span><span><b>${T('Morning plan')}</b><small>${T(m ? 'Sent · tap to change' : 'Workers and today\'s work')}</small></span></button>
+    <button type="button" id="evening" class="rbtn ${e ? 'done' : m ? 'next' : ''}"><span class="ri">${e ? '✓' : '2'}</span><span><b>${T('Evening update')}</b><small>${T(e ? 'Sent · tap to change' : 'Work done, photos, material')}</small></span></button></div>`;
 }
-function eveningForm(date, r) {
-  const tasks = r && r.tasks && r.tasks.length ? r.tasks : [];
-  openForm({ title: 'Evening update', intro: tasks.length ? '' : esc(T('No morning plan yet. You can still file the evening update.')),
-    values: { used: r ? r.used : [], achieved: r ? r.achieved : '', pending: r ? r.pending : '', attention: r ? r.attention : '' },
-    fields: tasks.map((t, i) => ({ k: 't' + i, label: SP(t.sub) + ' · ' + t.text, type: 'seg', options: [['done', 'Done'], ['half', 'Half'], ['not', 'Not done']] })).concat([
-      { k: 'achieved', label: 'Achieved today', type: 'textarea' }, { k: 'pending', label: 'Pending work', type: 'textarea' }, { k: 'attention', label: 'Needs attention', type: 'textarea' },
-      { k: 'used', label: 'Material used today', type: 'lines', startEmpty: true, addLabel: 'Add material used',
-        line: u => `<select class="in" style="flex:0 0 34%">${(D().materials || []).map(m => `<option value="${m.id}"${m.id === u.material ? ' selected' : ''}>${esc(m.name)} (${esc(m.unit)})</option>`).join('')}</select><input class="in" type="number" inputmode="decimal" min="0" placeholder="${esc(T('Qty'))}" value="${esc(u.qty || '')}" style="flex:0 0 22%"><select class="in">${subOptions(true).map(o => `<option value="${esc(o[0])}"${o[0] === (u.sub || '') ? ' selected' : ''}>${esc(T(o[1]))}</option>`).join('')}</select>`,
-        read: l => { const [m, q, s] = $$('select,input', l); return Number(q.value) > 0 ? { material: m.value, qty: Number(q.value), sub: s.value } : null; } },
-      { k: 'photos', label: 'Site photos', type: 'photos' }]),
-    values2: null,
-    onOpen(root) { tasks.forEach((t, i) => { const b = $(`#f_t${i} button[data-v="${t.status}"]`, root); if (b) b.click(); }); },
-    submit: 'Submit evening report', onSubmit: v => {
-      const t2 = tasks.map((t, i) => Object.assign({}, t, { status: v['t' + i] || t.status || '' }));
-      return act('report_save', { date, part: 'evening', tasks: t2, achieved: v.achieved, pending: v.pending, attention: v.attention, used: v.used, photos: v.photos }, 'Evening report submitted');
-    } });
+function reportText(r) {
+  const tStat = { done: '✓', half: '½', not: '✗', '': '•' };
+  return 'Tathastu site report ' + r.date + '\n' + T('Workers') + ': ' + sumW(r.workers) + '\n' + (r.tasks || []).map(t => tStat[t.status || ''] + ' ' + SP(t.sub) + ': ' + T(t.text)).join('\n')
+    + (r.attention ? '\n⚠ ' + r.attention : '') + ((r.photos || []).length ? '\n' + (r.photos || []).length + ' ' + T('photos') : '');
+}
+/* ------------------------------------------------------------------ DAILY REPORT (guided, mostly taps) */
+const COMMON_TASKS = ['Excavation', 'PCC', 'Steel binding', 'Shuttering', 'RCC casting', 'Brickwork', 'Plaster', 'Curing', 'Electrical conduit',
+  'Plumbing lines', 'Waterproofing', 'Flooring / tiles', 'Painting', 'Material unloading', 'Site cleaning'];
+const PROBLEMS = ['Material short', 'Labour short', 'Rain', 'Drawing or decision needed', 'Power cut', 'Water shortage', 'Machine breakdown', 'Quality concern'];
+const TSTAT = { done: ['Done', 'green'], half: ['Half', 'amber'], not: ['Not done', 'red'], '': ['Planned', 'gray'] };
+const sumW = w => Object.values(w || {}).reduce((s, n) => s + (Number(n) || 0), 0);
+function prevReport(date) { return (D().reports || []).filter(x => x.date < date).sort((a, b) => b.date.localeCompare(a.date))[0] || null; }
+function morningForm(date, r) { reportSheet(date, 'morning'); }
+function eveningForm(date, r) { reportSheet(date, 'evening'); }
+function reportSheet(date, part) {
+  const r = (D().reports || []).find(x => x.date === date) || null, prev = prevReport(date);
+  const key = 'rdraft:' + date + ':' + part, draft = store.get(key, null);
+  const subs = D().subprojects || [], subcons = D().subcons || [];
+  const carried = (!r || !r.morningAt) && prev ? (prev.tasks || []).filter(t => t.status !== 'done').map(t => ({ sub: t.sub, text: t.text, status: '', carried: true })) : [];
+  const st = draft || {
+    workers: Object.assign({}, r && sumW(r.workers) ? r.workers : {}), tasks: (r && r.tasks && r.tasks.length ? r.tasks : carried).map(t => Object.assign({}, t)),
+    subcons: (r && r.subconsOnSite) || [], used: (r && r.used || []).map(u => Object.assign({}, u)), probs: [], note: '', extra: '', home: defSub() || ((r && r.tasks || []).map(t => t.sub).filter(Boolean)[0]) || (subs[0] ? subs[0].id : ''), editW: false
+  };
+  if (draft && part === 'evening' && r && r.tasks && !st.tasks.length) st.tasks = r.tasks.map(t => Object.assign({}, t));
+  let photos = [];
+  const root = $('#sheet-root');
+  const save = () => { const c = Object.assign({}, st); store.set(key, c); };
+  const homeChips = () => `<div class="seg" role="radiogroup" aria-label="${esc(T('Which house'))}">${[['', T('Whole project')]].concat(subs.map(x => [x.id, x.name])).map(([id, n]) =>
+    `<button type="button" role="radio" aria-checked="${st.home === id}" class="${st.home === id ? 'on' : ''}" data-home="${esc(id)}">${esc(n)}</button>`).join('')}</div>`;
+  const workersBlock = () => {
+    const total = sumW(st.workers), prevW = prev ? sumW(prev.workers) : 0;
+    if (part === 'evening' && !st.editW) return `<div class="rq"><div class="rq-h">${T('Workers today')}: <b>${total}</b></div><button type="button" class="btn ghost small" data-editw>${T('Change')}</button></div>`;
+    return `<div class="rq-h">${T('Who is on site today?')} <span class="tot">${T('Total')}: <b>${total}</b></span></div>
+      ${prevW && !total ? `<button type="button" class="btn gold" data-samew style="width:100%;margin:6px 0">${T('Same as yesterday')} (${prevW})</button>` : ''}
+      <div class="steps">${WORKER_TYPES.map(k => `<div class="stp"><span>${esc(T(k))}</span><button type="button" aria-label="${esc(T('Less'))} ${esc(T(k))}" data-w="${esc(k)}" data-d="-1">−</button><b>${Number(st.workers[k]) || 0}</b><button type="button" aria-label="${esc(T('More'))} ${esc(T(k))}" data-w="${esc(k)}" data-d="1">+</button></div>`).join('')}</div>
+      ${subcons.length ? `<div class="rq-h" style="margin-top:10px">${T('Sub-contractors on site')}</div><div class="chips2">${subcons.map(x => `<button type="button" class="chip2 ${st.subcons.includes(x.id) ? 'on' : ''}" data-sc="${x.id}">${esc(x.trade)} · ${esc(x.name)}</button>`).join('')}</div>` : ''}`;
+  };
+  const taskList = () => st.tasks.length ? st.tasks.map((t, i) => `<div class="tk">
+      <div class="tk-t"><span class="grow"><span class="tk-h">${esc(SP(t.sub))}</span>${esc(T(t.text))}${t.carried ? ` <span class="tag t-amber">${T('from yesterday')}</span>` : ''}</span><button type="button" class="tk-x" data-rmt="${i}" aria-label="${esc(T('Remove'))}">×</button></div>
+      ${part === 'evening' ? `<div class="tk-s">${['done', 'half', 'not'].map(v => `<button type="button" class="ts ts-${v} ${t.status === v ? 'on' : ''}" data-ts="${i}" data-v="${v}">${v === 'done' ? '✓ ' : v === 'half' ? '½ ' : '✗ '}${T(TSTAT[v][0])}</button>`).join('')}</div>` : ''}</div>`).join('')
+    : `<div class="sub" style="padding:6px 0">${T(part === 'morning' ? 'Tap the work below to add it.' : 'No plan this morning. Tap the work that was done.')}</div>`;
+  const addTasks = () => `<div class="rq-h" style="margin-top:12px">${T(part === 'morning' ? 'Add work for' : 'Add work done at')}</div>${homeChips()}
+    <div class="chips2" style="margin-top:8px">${COMMON_TASKS.map(t => `<button type="button" class="chip2" data-addt="${esc(t)}">+ ${esc(T(t))}</button>`).join('')}</div>
+    <div class="with-mic" style="margin-top:8px"><input class="in" id="rtask" placeholder="${esc(T('Other work (type or speak)'))}">${micButton('rtask')}<button type="button" class="btn small" data-addtype>${T('Add')}</button></div>`;
+  const usedBlock = () => {
+    const mats = (D().materials || []).slice().sort((a, b) => a.sort - b.sort);
+    return `${st.used.map((u, i) => `<div class="tk"><div class="tk-t"><span class="grow"><span class="tk-h">${esc(SP(u.sub))}</span><b>${esc(MAT(u.material).name)}</b></span><button type="button" class="tk-x" data-rmu="${i}" aria-label="${esc(T('Remove'))}">×</button></div>
+        <div class="stp" style="margin-top:6px"><span>${esc(MAT(u.material).unit)}</span><button type="button" data-u="${i}" data-d="-1" aria-label="${esc(T('Less'))}">−</button><input class="in qty" type="number" inputmode="decimal" min="0" data-uq="${i}" value="${esc(u.qty || '')}" aria-label="${esc(T('Qty'))}"><button type="button" data-u="${i}" data-d="1" aria-label="${esc(T('More'))}">+</button></div></div>`).join('')}
+      <div class="chips2" style="margin-top:6px">${mats.map(m => `<button type="button" class="chip2" data-addm="${m.id}">+ ${esc(m.name)}</button>`).join('')}</div>`;
+  };
+  const photoBlock = () => `<div class="ph-row">${photos.map((p, i) => `<span class="ph"><img src="${p.preview}" alt=""><button type="button" data-rmp="${i}" aria-label="${esc(T('Remove'))}">×</button></span>`).join('')}</div>
+    <div class="btns" style="margin-top:6px"><label class="btn gold">${ic('cam', 20)} ${T('Take photo')}<input type="file" accept="image/*" capture="environment" hidden data-pick></label><label class="btn ghost">${T('From gallery')}<input type="file" accept="image/*" multiple hidden data-pick></label></div>
+    ${r && (r.photos || []).length ? `<div class="sub">${(r.photos || []).length} ${T('photos already sent today')}</div>` : ''}`;
+  const probBlock = () => `<div class="chips2">${PROBLEMS.map(p => `<button type="button" class="chip2 ${st.probs.includes(p) ? 'on bad' : ''}" data-prob="${esc(p)}">${esc(T(p))}</button>`).join('')}</div>
+    <div class="with-mic" style="margin-top:8px"><textarea class="in" id="rnote" rows="2" placeholder="${esc(T('Explain the problem (type or speak)'))}">${esc(st.note)}</textarea>${micButton('rnote')}</div>`;
+  const draw = () => {
+    const step = (n, title, body, hint) => `<section class="rcard"><div class="rnum">${n}</div><div class="grow"><h3>${T(title)}</h3>${hint ? `<div class="sub">${T(hint)}</div>` : ''}${body}</div></section>`;
+    const body = part === 'morning'
+      ? step(1, 'Workers', workersBlock()) + step(2, "Today's work", taskList() + addTasks()) + step(3, 'Photos (optional)', photoBlock())
+      : step(1, 'How did the work go?', taskList() + addTasks(), st.tasks.length ? 'Tap one for each' : '') + step(2, 'Site photos', photoBlock(), 'Show the work done today')
+        + step(3, 'Material used today', usedBlock(), 'Tap the material, then set the quantity') + step(4, 'Any problem?', probBlock(), 'Only if there is one')
+        + step(5, 'Workers', workersBlock()) + step(6, 'Anything else? (optional)', `<div class="with-mic"><textarea class="in" id="rextra" rows="2" placeholder="${esc(T('Type or speak'))}">${esc(st.extra)}</textarea>${micButton('rextra')}</div>`);
+    const existing = root.querySelector('.rsheet .rbody');
+    if (existing) { existing.innerHTML = body; bind(); return; }  // taps only refresh the content: no flicker, scroll stays put
+    const html = `<div class="sheet-back"><div class="sheet rsheet" role="dialog" aria-modal="true" aria-label="${esc(T(part === 'morning' ? 'Morning plan' : 'Evening update'))}">
+      <div class="sheet-head"><div><h2>${T(part === 'morning' ? 'Morning plan' : 'Evening update')}</h2><div class="sub">${esc(fdate(date))}${draft ? ' · ' + T('draft restored') : ''}</div></div><button type="button" class="close" aria-label="${esc(T('Close'))}">×</button></div>
+      <div class="rbody">${body}</div>
+      <div class="rfoot"><button type="button" class="btn ${part === 'morning' ? '' : 'green'}" id="rsend" style="width:100%;min-height:52px;font-size:18px">${T(part === 'morning' ? 'Send morning plan' : 'Send evening report')}</button>
+      <div class="sub" style="text-align:center;margin-top:4px">${T('Saved on this phone as you go. You can close and come back.')}</div></div></div></div>`;
+    root.innerHTML = html;
+    bindFrame(); bind();
+  };
+  const bindFrame = () => {
+    $('.close', root).onclick = () => { root.innerHTML = ''; };
+    $('.sheet-back', root).addEventListener('click', e => { if (e.target.classList.contains('sheet-back')) root.innerHTML = ''; });
+    $('#rsend', root).onclick = send;
+  };
+  const bind = () => {
+    const body = $('.rbody', root);
+    const on = (sel, fn) => $$(sel, body).forEach(b => b.onclick = ev => { ev.preventDefault(); fn(b); save(); draw(); });
+    on('[data-home]', b => { st.home = b.dataset.home; });
+    on('[data-w]', b => { const k = b.dataset.w; st.workers[k] = Math.max(0, (Number(st.workers[k]) || 0) + Number(b.dataset.d)); });
+    on('[data-samew]', () => { st.workers = Object.assign({}, prev.workers); });
+    on('[data-editw]', () => { st.editW = true; });
+    on('[data-sc]', b => { const id = b.dataset.sc; st.subcons = st.subcons.includes(id) ? st.subcons.filter(x => x !== id) : st.subcons.concat(id); });
+    on('[data-addt]', b => { st.tasks.push({ sub: st.home, text: b.dataset.addt, status: part === 'evening' ? 'done' : '' }); });
+    on('[data-addtype]', () => { const el = $('#rtask', root); const t = el.value.trim(); if (t) st.tasks.push({ sub: st.home, text: t, status: part === 'evening' ? 'done' : '' }); });
+    on('[data-rmt]', b => { st.tasks.splice(Number(b.dataset.rmt), 1); });
+    on('[data-ts]', b => { const t = st.tasks[Number(b.dataset.ts)]; t.status = t.status === b.dataset.v ? '' : b.dataset.v; });
+    on('[data-addm]', b => { const subsUsed = st.tasks.map(t => t.sub).filter(Boolean); st.used.push({ material: b.dataset.addm, qty: 1, sub: st.home || subsUsed[0] || '' }); });
+    on('[data-u]', b => { const u = st.used[Number(b.dataset.u)]; u.qty = Math.max(0, (Number(u.qty) || 0) + Number(b.dataset.d)); });
+    on('[data-rmu]', b => { st.used.splice(Number(b.dataset.rmu), 1); });
+    on('[data-prob]', b => { const p = b.dataset.prob; st.probs = st.probs.includes(p) ? st.probs.filter(x => x !== p) : st.probs.concat(p); });
+    on('[data-rmp]', b => { photos.splice(Number(b.dataset.rmp), 1); });
+    $$('[data-uq]', root).forEach(el => el.oninput = () => { st.used[Number(el.dataset.uq)].qty = Number(el.value) || 0; save(); });
+    const ta = (id, k) => { const el = $('#' + id, root); if (el) el.oninput = () => { st[k] = el.value; save(); }; };
+    ta('rnote', 'note'); ta('rextra', 'extra');
+    const rt = $('#rtask', root); if (rt) rt.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); $('[data-addtype]', root).click(); } };
+    $$('[data-pick]', root).forEach(inp => inp.onchange = async () => {
+      for (const f of Array.from(inp.files)) { try { photos.push(await compressImage(f)); } catch (e) { toast(e.message); } }
+      draw();
+    });
+    bindMics(body);
+  };
+  const send = async () => {
+      const btn = $('#rsend', root);
+      if (part === 'morning') {
+        if (!sumW(st.workers) && !st.tasks.length) return toast(T('Add workers or today\'s work first.'));
+        btn.disabled = true;
+        const payload = { date, part, workers: st.workers, tasks: st.tasks.map(t => ({ sub: t.sub, text: t.text, status: t.status || '' })), subconsOnSite: st.subcons, photos: photos.map(p => ({ name: p.name, type: p.type, data: p.data })) };
+        root.querySelector('.sheet-back').style.display = 'none';
+        try { await act('report_save', payload, 'Morning plan sent'); store.del(key); root.innerHTML = ''; }
+        catch (e) { btn.disabled = false; const b = root.querySelector('.sheet-back'); if (b) b.style.display = ''; }
+        return;
+      }
+      if (!st.tasks.length && !photos.length && !st.extra && !st.probs.length && !(r && (r.photos || []).length)) return toast(T('Add the work done or a photo first.'));
+      const line = t => SP(t.sub) + ': ' + t.text;  // saved in English; each reader sees their own language on screen
+      const doneT = st.tasks.filter(t => t.status === 'done'), leftT = st.tasks.filter(t => t.status !== 'done');
+      const payload = { date, part, workers: st.workers, tasks: st.tasks.map(t => ({ sub: t.sub, text: t.text, status: t.status || '' })),
+        achieved: doneT.map(line).join('\n') + (st.extra ? (doneT.length ? '\n' : '') + st.extra : ''),
+        pending: leftT.map(t => line(t) + ' (' + TSTAT[t.status || ''][0].toLowerCase() + ')').join('\n'),
+        attention: st.probs.join(', ') + (st.note ? (st.probs.length ? ': ' : '') + st.note : ''),
+        used: st.used.filter(u => Number(u.qty) > 0), photos: photos.map(p => ({ name: p.name, type: p.type, data: p.data })) };
+      btn.disabled = true; root.querySelector('.sheet-back').style.display = 'none';
+      try { await act('report_save', payload, 'Evening report sent'); store.del(key); root.innerHTML = ''; }
+      catch (e) { btn.disabled = false; const b = root.querySelector('.sheet-back'); if (b) b.style.display = ''; }
+  };
+  draw();
 }
 
 /* ------------------------------------------------------------------ MATERIALS */
