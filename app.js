@@ -61,7 +61,7 @@ function toast(msg, ms) {
 function busy(on) {
   S.busy += on ? 1 : -1;
   let el = $('#busy');
-  if (S.busy > 0 && !el) { el = document.createElement('div'); el.id = 'busy'; el.className = 'busy'; el.innerHTML = '<div class="spinner" role="progressbar" aria-label="Saving"></div>'; document.body.appendChild(el); }
+  if (S.busy > 0 && !el) { el = document.createElement('div'); el.id = 'busy'; el.className = 'busy'; el.setAttribute('role', 'status'); el.innerHTML = '<span class="spinner sm"></span>' + esc(T('Saving…')); document.body.appendChild(el); }
   if (S.busy <= 0 && el) { el.remove(); S.busy = 0; }
 }
 const tag = (txt, tone) => `<span class="tag t-${tone || 'gray'}">${esc(T(txt))}</span>`;
@@ -117,9 +117,14 @@ async function refresh(quiet) {
   try { await api('bootstrap', {}, { quiet: true }); render(); }
   catch (e) { if (!quiet) toast(e.message); }
 }
+const inFlight = new Set();
 async function act(action, payload, okMsg) {
+  const key = action + JSON.stringify(payload || {}).slice(0, 400);
+  if (inFlight.has(key)) return; // ignore a double tap while the first one is saving
+  inFlight.add(key);
   try { const r = await api(action, payload); if (okMsg) toast(T(okMsg)); render(); return r; }
   catch (e) { toast(e.message, 4000); throw e; }
+  finally { inFlight.delete(key); }
 }
 function logout(silent) {
   S.token = ''; S.data = null; store.del('token'); store.del('data');
@@ -320,7 +325,10 @@ function openForm(cfg) {
       const empty = v[f.k] == null || v[f.k] === '' || v[f.k] === false || (Array.isArray(v[f.k]) && !v[f.k].length);
       if (f.req && !hidden && empty) { toast(f.type === 'check' ? T(f.reqMsg || 'Please tick the box to continue.') : T(f.label) + ': ' + T('required')); const el = $('#f_' + f.k, root); if (el && el.focus) el.focus(); return; }
     }
-    try { await cfg.onSubmit(v); close(); } catch (err) { /* toast already shown */ }
+    // Close straight away so the phone feels instant; bring the form back (with everything typed) if saving fails.
+    const back = $('.sheet-back', root); back.style.display = 'none';
+    try { await cfg.onSubmit(v); if (back.isConnected) close(); }
+    catch (err) { if (back.isConnected) back.style.display = ''; }
   });
   const first = $('input:not([type=file]):not([type=checkbox]),textarea,select', root); if (first && !cfg.noFocus) setTimeout(() => first.focus(), 50);
 }
