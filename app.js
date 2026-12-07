@@ -641,7 +641,7 @@ function pushPrompt() {
 function bindPush(root) { $$('[data-push]', root).forEach(b => b.onclick = () => enablePush(true)); }
 let fbLoaded = null;
 function loadScript(src) { return new Promise((res, rej) => { const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = () => rej(new Error('Could not load ' + src)); document.head.appendChild(s); }); }
-async function enablePush(fromTap) {
+async function enablePush(fromTap, showErrors) {
   try {
     if (!pushSupported()) { if (fromTap) toast(isIOS() && !isStandalone() ? T('First add Tathastu to the Home Screen, then open it from the icon.') : T('Notifications are not available on this phone.'), 4000); return; }
     const perm = await Notification.requestPermission();
@@ -655,7 +655,7 @@ async function enablePush(fromTap) {
     store.set('pushOk', true); store.set('pushKey', key);
     if (fromTap) toast(T('Notifications are on.'));
     render();
-  } catch (e) { if (fromTap) toast(e.message, 4000); }
+  } catch (e) { if (fromTap) toast((showErrors ? T('Could not turn on notifications') + ': ' : '') + (e && e.message || e), 6000); }
 }
 function maybeAskPush() { if (pushSupported() && Notification.permission === 'granted') enablePush(false); }
 
@@ -682,7 +682,25 @@ ROUTES.notifications = () => {
 /* ------------------------------------------------------------------ MORE */
 ROUTES.more = () => ({ html: `<div class="stack"><div class="page-head"><div><h1>${esc(me().name)}</h1><div class="sub">${esc(T(ROLE[me().role]))}${me().title ? ' · ' + esc(me().title) : ''}</div></div></div>
   <div class="tiles">${SECTIONS.map(([k, l, i]) => { const n = sectionCount(k); return `<a class="tile" href="#${k}">${ic(i, 26)}${esc(T(l))}${n ? `<span class="dot">${n}</span>` : ''}</a>`; }).join('')}
-  <a class="tile" href="#help">${ic('shield', 26)}${T('Install & help')}</a></div></div>` });
+  <a class="tile" href="#help">${ic('shield', 26)}${T('Install & help')}</a></div>${pushCard()}</div>`, bind: bindPushCard });
+// Status of phone notifications on this device, with a button that shows any error instead of failing quietly.
+function pushStatus() {
+  if (!('Notification' in self) || !('serviceWorker' in navigator) || !('PushManager' in self)) return isIOS() && !isStandalone() ? ['Open Tathastu from the home-screen icon to use notifications.', 'warn'] : ['This phone or browser cannot show notifications.', 'warn'];
+  if (Notification.permission === 'denied') return ['Blocked. Turn on in phone Settings → Notifications → Tathastu.', 'bad'];
+  if (Notification.permission === 'granted' && store.get('pushKey', '') === D().vapidPublic) return ['On for this phone.', 'good'];
+  return ['Off for this phone.', 'warn'];
+}
+function pushCard() {
+  const [msg, tone] = pushStatus();
+  return `<section class="card"><h2 style="font-size:19px;margin-bottom:6px">${ic('bell', 20)} ${T('Phone notifications')}</h2>
+    <div class="alert ${tone}" id="pushst">${esc(T(msg))}</div>
+    <div class="btns" style="margin-top:8px"><button class="btn gold" id="pushon">${T(tone === 'good' ? 'Turn on again' : 'Turn on notifications')}</button><button class="btn ghost" id="pushtest">${T('Send me a test')}</button></div></section>`;
+}
+function bindPushCard(root) {
+  const on = $('#pushon', root), tst = $('#pushtest', root);
+  if (on) on.onclick = async () => { on.disabled = true; store.set('pushKey', ''); await enablePush(true, true); on.disabled = false; render(); };
+  if (tst) tst.onclick = async () => { try { const r = await api('push_test', {}); toast(r.phones ? T('Test sent. It should appear in a few seconds.') + ' (' + r.phones + ')' : T('No phone is turned on yet. Tap Turn on notifications first.'), 5000); } catch (e) { toast(e.message, 5000); } };
+}
 
 /* ------------------------------------------------------------------ list helper */
 function listPage(o) {
