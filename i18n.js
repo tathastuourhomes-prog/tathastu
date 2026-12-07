@@ -1,5 +1,14 @@
 /* Hindi translations. English text is the key; anything missing simply shows in English. */
 self.TT_HI = {
+  'Add finalised drawing': 'अंतिम ड्रॉइंग जोड़ें', 'Add finalised revision': 'अंतिम संशोधन जोड़ें', 'Approve and add': 'मंज़ूर करें और जोड़ें',
+  'For drawings that are already final. It is recorded as approved by you, with no approval round.': 'जो ड्रॉइंग पहले से अंतिम हैं उनके लिए। यह आपकी मंज़ूरी के साथ दर्ज होगी, अलग मंज़ूरी की ज़रूरत नहीं।',
+  'Next step': 'अगला कदम', 'Send to builder to accept': 'बिल्डर को स्वीकृति के लिए भेजें', 'Already in use at site': 'साइट पर पहले से इस्तेमाल में',
+  'Already in use at site marks it Good for construction straight away.': '"साइट पर पहले से इस्तेमाल में" चुनने पर यह तुरंत निर्माण के लिए उपयुक्त मानी जाएगी।',
+  'Finalised drawing added': 'अंतिम ड्रॉइंग जोड़ दी गई', 'Added as finalised by': 'अंतिम ड्रॉइंग के रूप में जोड़ी',
+  'Finalised drawing: approved directly by the owner, without an approval round.': 'अंतिम ड्रॉइंग: मालिक ने सीधे मंज़ूर की, अलग मंज़ूरी के बिना।',
+  'Finalised drawing, marked final by owner (already in use at site)': 'अंतिम ड्रॉइंग, मालिक ने अंतिम घोषित की (साइट पर पहले से इस्तेमाल में)',
+  'not asked (finalised drawing)': 'नहीं पूछा गया (अंतिम ड्रॉइंग)', 'not needed, already in use at site': 'ज़रूरत नहीं, साइट पर पहले से इस्तेमाल में',
+  'Sending…': 'भेजा जा रहा है…', 'photos uploading…': 'फ़ोटो अपलोड हो रही हैं…',
   'Saving…': 'सेव हो रहा है…',
   'Waiting for approval': 'मंज़ूरी का इंतज़ार', 'With builder: acknowledge or object': 'बिल्डर के पास: स्वीकृति या आपत्ति',
   'The new revision goes for approval again.': 'नया संशोधन फिर से मंज़ूरी के लिए जाएगा।',
