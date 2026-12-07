@@ -1,5 +1,5 @@
 /* Tathastu service worker: offline app shell + phone notifications (Firebase Cloud Messaging) */
-const CACHE = 'tathastu-v1.0.3';
+const CACHE = 'tathastu-v1.0.4';
 const SHELL = ['./', 'index.html', 'app.css', 'app.js', 'i18n.js', 'config.js', 'manifest.json',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png', 'icons/badge-72.png'];
 
@@ -29,12 +29,29 @@ self.addEventListener('install', function (e) {
 });
 self.addEventListener('activate', function (e) {
   e.waitUntil(caches.keys().then(function (keys) {
-    return Promise.all(keys.filter(function (k) { return k !== CACHE && k !== 'tathastu-login'; }).map(function (k) { return caches.delete(k); }));
+    return Promise.all(keys.filter(function (k) { return k !== CACHE && k !== 'tathastu-login' && k !== IMG; }).map(function (k) { return caches.delete(k); }));
   }).then(function () { return self.clients.claim(); }));
 });
 // Network first for the app's own files (so updates arrive), cache as fallback when offline.
+const IMG = 'tathastu-img';
+// Site photos: keep a copy on the phone so they show instantly next time.
+function cachedPhoto(req) {
+  return caches.open(IMG).then(function (c) {
+    return c.match(req).then(function (hit) {
+      if (hit) return hit;
+      return fetch(req).then(function (res) {
+        if (res.ok || res.type === 'opaque') {
+          c.put(req, res.clone());
+          c.keys().then(function (k) { if (k.length > 250) k.slice(0, k.length - 250).forEach(function (r) { c.delete(r); }); });
+        }
+        return res;
+      });
+    });
+  });
+}
 self.addEventListener('fetch', function (e) {
   const url = new URL(e.request.url);
+  if (e.request.method === 'GET' && url.hostname === 'drive.google.com' && url.pathname === '/thumbnail') { e.respondWith(cachedPhoto(e.request)); return; }
   if (e.request.method !== 'GET' || url.origin !== self.location.origin) return;
   e.respondWith(fetch(e.request).then(function (res) {
     const copy = res.clone();
