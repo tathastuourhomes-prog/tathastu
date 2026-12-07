@@ -138,7 +138,8 @@ textarea.in{min-height:80px;resize:vertical}
 .close{width:40px;height:40px;border-radius:50%;border:0;background:#E2DED5;cursor:pointer;font-size:20px}
 #toast{position:fixed;left:50%;bottom:calc(84px + var(--safe-b));transform:translateX(-50%);background:var(--ink);color:#fff;padding:10px 16px;border-radius:10px;z-index:60;font-size:15px;max-width:90vw;opacity:0;pointer-events:none;transition:opacity .2s}
 #toast.show{opacity:1}
-.busy{position:fixed;inset:0;z-index:70;background:rgba(243,241,236,.6);display:flex;align-items:center;justify-content:center}
+.busy{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(84px + env(safe-area-inset-bottom));z-index:70;background:#1F2A37;color:#fff;border-radius:999px;padding:8px 14px;font-size:14px;display:flex;gap:8px;align-items:center;box-shadow:0 4px 14px rgba(0,0,0,.2);pointer-events:none}
+.spinner.sm{width:16px;height:16px;border-width:2px;border-color:rgba(255,255,255,.35);border-top-color:#fff}
 .spinner{width:42px;height:42px;border:4px solid #E2DED5;border-top-color:var(--ink);border-radius:50%;animation:spin 1s linear infinite}
 @keyframes spin{to{transform:rotate(360deg)}}
 
