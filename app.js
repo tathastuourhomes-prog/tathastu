@@ -100,6 +100,7 @@ async function api(action, payload, opts) {
       if (j.error === 'LOGIN') { logout(true); throw new Error(T('Please log in again.')); }
       throw new Error(j.error || 'Error');
     }
+    if (j.renew) { S.token = j.renew; saveToken(j.renew); }
     if (j.data) setData(j.data);
     return j;
   } catch (e) {
@@ -111,6 +112,15 @@ function setData(d) {
   S.data = d; S.lastSync = Date.now(); store.set('data', d);
   if (d.me && d.me.lang && !store.get('langSet', false)) S.lang = d.me.lang;
   updateBadge();
+}
+// Keep a second copy of the login so the phone stays logged in even if the browser clears normal storage.
+function saveToken(t) {
+  try { if (t) store.set('token', t); } catch (e) {}
+  try { caches.open('tathastu-login').then(c => t ? c.put('token', new Response(t)) : c.delete('token')); } catch (e) {}
+}
+async function restoreToken() {
+  if (S.token) { saveToken(S.token); return; }
+  try { const r = await (await caches.open('tathastu-login')).match('token'); const t = r && await r.text(); if (t) { S.token = t; store.set('token', t); render(); } } catch (e) {}
 }
 async function refresh(quiet) {
   if (!S.token) return;
@@ -127,7 +137,7 @@ async function act(action, payload, okMsg) {
   finally { inFlight.delete(key); }
 }
 function logout(silent) {
-  S.token = ''; S.data = null; store.del('token'); store.del('data');
+  S.token = ''; S.data = null; store.del('token'); store.del('data'); saveToken('');
   if (!silent) toast(T('Logged out'));
   location.hash = ''; render();
 }
@@ -451,7 +461,7 @@ function bindLogin() {
         await api('auth_request', { email: em }); S.loginEmail = em; render(); toast(T('Code sent. Check your email.'));
       } else {
         const j = await api('auth_verify', { email: S.loginEmail, code: $('#cd').value.trim() });
-        S.token = j.token; store.set('token', j.token); S.loginEmail = ''; location.hash = '#home'; render();
+        S.token = j.token; saveToken(j.token); S.loginEmail = ''; location.hash = '#home'; render();
         setTimeout(maybeAskPush, 1500);
       }
     } catch (err) { toast(err.message, 4000); }
@@ -1258,7 +1268,7 @@ ROUTES.settings = () => {
 function start() {
   if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
   render();
-  if (S.token) { refresh(true); setTimeout(maybeAskPush, 3000); }
+  restoreToken().then(() => { if (S.token) { refresh(true); setTimeout(maybeAskPush, 3000); } });
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && Date.now() - S.lastSync > 20000) refresh(true); });
   setInterval(() => { if (document.visibilityState === 'visible' && !$('#sheet-root').innerHTML && !S.busy) refresh(true); }, 120000);
   if (navigator.serviceWorker) navigator.serviceWorker.addEventListener('message', () => refresh(true));
