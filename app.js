@@ -137,12 +137,60 @@ function optimistic(table, rec, send) {
   });
 }
 const inFlight = new Set();
+/* ---- Instant actions: show the result on the phone at once, then let the server confirm.
+   If saving fails, the change is undone (back to the last server copy) and the person is told. */
+const nowIso = () => new Date().toISOString();
+const findIn = (t, id) => (D()[t] || []).find(x => x.id === id);
+const dropPending = (type, id) => { D().pending = (D().pending || []).filter(p => !(p.type === type && p.id === id)); updateBadge(); };
+const pushTemp = (t, rec) => { (D()[t] = D()[t] || []).push(Object.assign({ id: 'tmp' + Date.now(), by: me().id, createdAt: nowIso(), updatedAt: nowIso(), photos: [], files: [] }, rec)); };
+const LOCAL = {
+  job_create: p => pushTemp('jobs', { sub: p.sub || '', title: p.title, details: p.details || '', due: p.due || '', priority: p.priority || 'Normal', status: 'open', donePhotos: [] }),
+  job_done: p => { const j = findIn('jobs', p.id); if (j) Object.assign(j, { status: 'done', doneBy: me().id, doneAt: nowIso(), doneNote: p.note || '', updatedAt: nowIso() }); dropPending('job', p.id); },
+  job_check: p => { const j = findIn('jobs', p.id); if (j) Object.assign(j, { status: { ok: 'closed', reopen: 'reopened', cancel: 'cancelled' }[p.decision] || j.status, updatedAt: nowIso() },
+    p.decision === 'reopen' ? {} : { checkedBy: me().id, checkedAt: nowIso(), checkNote: p.note || '' }); dropPending('job', p.id); },
+  drawing_vote: p => { const d = findIn('drawings', p.id); if (!d) return;
+    if (isRole('vastu') && d.vastu === 'pending') Object.assign(d, { vastu: p.decision, vastuBy: me().id, vastuAt: nowIso(), vastuNote: p.note || '' });
+    else Object.assign(d, { owner: p.decision, ownerBy: me().id, ownerAt: nowIso(), ownerNote: p.note || '' });
+    if (d.vastu === 'rejected' || d.owner === 'rejected') d.status = 'rejected';
+    else if ((d.vastu === 'approved' || d.vastu === 'na') && d.owner === 'approved') d.status = 'approved';
+    dropPending('drawing', p.id); },
+  drawing_push: p => { const d = findIn('drawings', p.id); if (d) Object.assign(d, { status: 'pushed', builder: 'pending', pushedAt: nowIso() }); dropPending('drawing', p.id); },
+  drawing_builder: p => { const d = findIn('drawings', p.id); if (d) Object.assign(d, p.decision === 'accepted'
+    ? { status: 'gfc', builder: 'accepted', builderBy: me().id, builderAt: nowIso(), builderNote: p.note || '' }
+    : { status: 'objection', builder: 'objected', builderBy: me().id, builderAt: nowIso(), builderNote: p.note || '' }); dropPending('drawing', p.id); },
+  drawing_clarify: p => { const d = findIn('drawings', p.id); if (d) Object.assign(d, { status: 'pushed', builder: 'pending' }); dropPending('drawing', p.id); },
+  drawing_vastu: p => { const d = findIn('drawings', p.id); if (!d) return; d.vastu = p.need ? 'pending' : 'na'; if (!p.need && d.owner === 'approved') d.status = 'approved'; },
+  issue_create: p => pushTemp('issues', { kind: p.kind || 'defect', sub: p.sub || '', title: p.title, body: p.body || '', severity: p.severity || 'Medium', location: p.location || '', assignee: p.assignee || '', status: 'open', fixPhotos: [] }),
+  issue_status: p => { const i = findIn('issues', p.id); if (!i) return;
+    if (p.status === 'assign') i.assignee = p.assignee; else { i.status = p.status; if (p.status === 'fixed') i.fixNote = p.note || ''; }
+    i.updatedAt = nowIso(); if (p.status !== 'working' && p.status !== 'assign') dropPending('issue', p.id); },
+  query_create: p => pushTemp('queries', { sub: p.sub || '', to: p.to, title: p.title, body: p.body || '', status: 'open', refType: p.refType || '', refId: p.refId || '' }),
+  query_answer: p => { const q = findIn('queries', p.id); if (q) Object.assign(q, { answer: p.answer, status: 'answered', answeredAt: nowIso() }); dropPending('query', p.id); },
+  query_close: p => { const q = findIn('queries', p.id); if (q) q.status = p.reopen ? 'open' : 'closed'; dropPending('query', p.id); },
+  suggestion_create: p => pushTemp('suggestions', { sub: p.sub || '', title: p.title, body: p.body || '', status: 'new' }),
+  suggestion_decide: p => { const x = findIn('suggestions', p.id); if (x) Object.assign(x, { status: p.status, decidedBy: me().id, decidedAt: nowIso(), decisionNote: p.note || '' }); dropPending('suggestion', p.id); },
+  approval_vote: p => { const a = findIn('approvals', p.id); if (a) { a.votes = Object.assign({}, a.votes || {}, { [me().id]: { v: p.decision, note: p.note || '', at: nowIso() } }); } dropPending('approval', p.id); },
+  extra_decide: p => dropPending('extrawork', p.id),
+  change_decide: p => dropPending('change', p.id),
+  delivery_decide: p => dropPending('delivery', p.id),
+  usage_create: p => pushTemp('usage', { date: p.date || localDate(), material: p.material, qty: String(p.qty), sub: p.sub || '', note: p.note || '', report: '' }),
+  report_save: p => { const list = D().reports = D().reports || []; let r = list.find(x => x.date === p.date);
+    if (!r) { r = { id: 'tmp' + Date.now(), date: p.date, workers: {}, tasks: [], photos: [], used: [], subconsOnSite: [] }; list.push(r); }
+    if (p.part === 'morning') Object.assign(r, { workers: p.workers || {}, tasks: p.tasks || [], subconsOnSite: p.subconsOnSite || [], morningAt: r.morningAt || nowIso(), by: me().id });
+    else Object.assign(r, { workers: p.workers || r.workers, tasks: p.tasks || r.tasks, achieved: p.achieved || '', pending: p.pending || '', attention: p.attention || '', used: p.used || [], eveningAt: nowIso(), by: me().id });
+    dropPending('report', p.date); }
+};
 async function act(action, payload, okMsg) {
   const key = action + JSON.stringify(payload || {}).slice(0, 400);
   if (inFlight.has(key)) return; // ignore a double tap while the first one is saving
   inFlight.add(key);
-  try { const r = await api(action, payload); if (okMsg) toast(T(okMsg)); render(); return r; }
-  catch (e) { toast(e.message, 4000); throw e; }
+  let local = false;
+  if (LOCAL[action] && S.data) { try { LOCAL[action](payload || {}); local = true; render(); if (okMsg) toast(T(okMsg)); } catch (e) { local = false; } }
+  try { const r = await api(action, payload); if (okMsg && !local) toast(T(okMsg)); render(); return r; }
+  catch (e) {
+    if (local && S.sig) { try { S.data = JSON.parse(S.sig); updateBadge(); render(); } catch (x) {} }  // undo the on-screen change
+    toast((local ? T('Not saved') + ': ' : '') + e.message, 5000); throw e;
+  }
   finally { inFlight.delete(key); }
 }
 function logout(silent) {
