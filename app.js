@@ -1169,9 +1169,9 @@ function reportSheet(date, part) {
     const step = (n, title, body, hint) => `<section class="rcard"><div class="rnum">${n}</div><div class="grow"><h3>${T(title)}</h3>${hint ? `<div class="sub">${T(hint)}</div>` : ''}${body}</div></section>`;
     const body = part === 'morning'
       ? step(1, 'Workers (optional)', workersBlock()) + step(2, "Today's work (optional)", taskList() + addTasks()) + step(3, 'Photos (optional)', photoBlock())
-      : step(1, 'How did the work go?', taskList() + addTasks(), st.tasks.length ? 'Tap one for each' : '') + step(2, 'Site photos', photoBlock(), 'Show the work done today')
-        + step(3, 'Material used today', usedBlock(), 'Tap the material, then set the quantity') + step(4, 'Any problem?', probBlock(), 'Only if there is one')
-        + step(5, 'Workers', workersBlock()) + step(6, 'Anything else? (optional)', `<div class="with-mic"><textarea class="in" id="rextra" rows="2" placeholder="${esc(T('Type or speak'))}">${esc(st.extra)}</textarea>${micButton('rextra')}</div>`);
+      : step(1, 'How did the work go? (optional)', taskList() + addTasks(), st.tasks.length ? 'Tap one for each' : '') + step(2, 'Site photos (optional)', photoBlock(), 'Show the work done today')
+        + step(3, 'Material used today (optional)', usedBlock(), 'Tap the material, then set the quantity') + step(4, 'Any problem? (optional)', probBlock(), 'Only if there is one')
+        + step(5, 'Workers (optional)', workersBlock()) + step(6, 'Anything else? (optional)', `<div class="with-mic"><textarea class="in" id="rextra" rows="2" placeholder="${esc(T('Type or speak'))}">${esc(st.extra)}</textarea>${micButton('rextra')}</div>`);
     const existing = root.querySelector('.rsheet .rbody');
     if (existing) { existing.innerHTML = body; bind(); return; }  // taps only refresh the content: no flicker, scroll stays put
     const html = `<div class="sheet-back"><div class="sheet rsheet" role="dialog" aria-modal="true" aria-label="${esc(T(part === 'morning' ? 'Morning plan' : 'Evening update'))}">
@@ -1224,7 +1224,6 @@ function reportSheet(date, part) {
         catch (e) { btn.disabled = false; const b = root.querySelector('.sheet-back'); if (b) b.style.display = ''; }
         return;
       }
-      if (!st.tasks.length && !photos.length && !st.extra && !st.probs.length && !(r && (r.photos || []).length)) return toast(T('Add the work done or a photo first.'));
       const line = t => SP(t.sub) + ': ' + t.text;  // saved in English; each reader sees their own language on screen
       const doneT = st.tasks.filter(t => t.status === 'done'), leftT = st.tasks.filter(t => t.status !== 'done');
       const payload = { date, part, workers: st.workers, tasks: st.tasks.map(t => ({ sub: t.sub, text: t.text, status: t.status || '' })),
