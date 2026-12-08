@@ -1,5 +1,6 @@
 /* Hindi translations. English text is the key; anything missing simply shows in English. */
 self.TT_HI = {
+  'Workers (optional)': 'कारीगर (चाहें तो)', "Today's work (optional)": 'आज का काम (चाहें तो)',
   'Not saved': 'सेव नहीं हुआ',
   'Phone notifications': 'फ़ोन नोटिफ़िकेशन', 'Turn on again': 'फिर से चालू करें', 'Send me a test': 'मुझे टेस्ट भेजें', 'On for this phone.': 'इस फ़ोन पर चालू है।', 'Off for this phone.': 'इस फ़ोन पर बंद है।',
   'Open Tathastu from the home-screen icon to use notifications.': 'नोटिफ़िकेशन के लिए Tathastu होम-स्क्रीन आइकन से खोलें।', 'This phone or browser cannot show notifications.': 'यह फ़ोन या ब्राउज़र नोटिफ़िकेशन नहीं दिखा सकता।',
