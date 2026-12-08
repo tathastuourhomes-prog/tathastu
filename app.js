@@ -1168,7 +1168,7 @@ function reportSheet(date, part) {
   const draw = () => {
     const step = (n, title, body, hint) => `<section class="rcard"><div class="rnum">${n}</div><div class="grow"><h3>${T(title)}</h3>${hint ? `<div class="sub">${T(hint)}</div>` : ''}${body}</div></section>`;
     const body = part === 'morning'
-      ? step(1, 'Workers', workersBlock()) + step(2, "Today's work", taskList() + addTasks()) + step(3, 'Photos (optional)', photoBlock())
+      ? step(1, 'Workers (optional)', workersBlock()) + step(2, "Today's work (optional)", taskList() + addTasks()) + step(3, 'Photos (optional)', photoBlock())
       : step(1, 'How did the work go?', taskList() + addTasks(), st.tasks.length ? 'Tap one for each' : '') + step(2, 'Site photos', photoBlock(), 'Show the work done today')
         + step(3, 'Material used today', usedBlock(), 'Tap the material, then set the quantity') + step(4, 'Any problem?', probBlock(), 'Only if there is one')
         + step(5, 'Workers', workersBlock()) + step(6, 'Anything else? (optional)', `<div class="with-mic"><textarea class="in" id="rextra" rows="2" placeholder="${esc(T('Type or speak'))}">${esc(st.extra)}</textarea>${micButton('rextra')}</div>`);
@@ -1217,7 +1217,6 @@ function reportSheet(date, part) {
   const send = async () => {
       const btn = $('#rsend', root);
       if (part === 'morning') {
-        if (!sumW(st.workers) && !st.tasks.length) return toast(T('Add workers or today\'s work first.'));
         btn.disabled = true;
         const payload = { date, part, workers: st.workers, tasks: st.tasks.map(t => ({ sub: t.sub, text: t.text, status: t.status || '' })), subconsOnSite: st.subcons, photos: photos.map(p => ({ name: p.name, type: p.type, data: p.data })) };
         root.querySelector('.sheet-back').style.display = 'none';
