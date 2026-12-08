@@ -27,7 +27,19 @@ const isApprover = () => approver() ? approver() === me().id : isOwner();
 const U = id => (D().users || []).find(u => u.id === id) || { name: '—', role: '' };
 const SP = id => { const s = (D().subprojects || []).find(x => x.id === id); return s ? s.name : T('Whole project'); };
 const MAT = id => (D().materials || []).find(m => m.id === id) || { name: '—', unit: '' };
-const ROLE = { owner: 'Owner', architect: 'Architect', builder: 'Builder', vastu: 'Vastu consultant', other: 'Other' };
+const ROLE = { owner: 'Owner', architect: 'Architect', builder: 'Builder', vastu: 'Vastu consultant', plumber: 'Plumber', electrician: 'Electrician', interior: 'Interior designer', other: 'Other' };
+/* Drawing types: who sees them besides owners, architect and vastu (who see all). Builder: after owner approval. */
+const DKIND = {
+  architectural: ['Architectural', 'blue', []], structural: ['Structural', 'gray', []], plumbing: ['Plumbing', 'purple', ['plumber']],
+  electrical: ['Electrical', 'orange', ['electrician']], interior: ['Interior', 'amber', ['interior']], landscape: ['Landscape / lawn', 'green', []],
+  moodboard: ['Mood board', 'purple', ['interior']], view3d: ['3D view', 'purple', ['interior']], other: ['Other', 'gray', []]
+};
+const kindOf = d => DKIND[d && d.kind] ? d.kind : 'architectural';
+const isRefK = k => k === 'moodboard' || k === 'view3d';
+const kindOptions = () => Object.entries(DKIND).map(([k, v]) => [k, v[0]]);
+const viewerOptions = () => [['plumber', 'All plumbers'], ['electrician', 'All electricians'], ['interior', 'Interior designer'], ['other', 'All others']]
+  .concat((D().users || []).filter(u => u.active !== false && !['owner', 'architect', 'vastu', 'builder'].includes(u.role)).map(u => [u.id, u.name]));
+const viewerNames = d => (d.viewers || []).map(v => ({ plumber: T('All plumbers'), electrician: T('All electricians'), interior: T('Interior designer'), other: T('All others') })[v] || U(v).name).filter(Boolean);
 const inSub = rec => S.sub === 'all' || !rec.sub || rec.sub === S.sub;
 
 /* ------------------------------------------------------------------ dates */
@@ -66,7 +78,7 @@ function busy(on) {
 }
 const tag = (txt, tone) => `<span class="tag t-${tone || 'gray'}">${esc(T(txt))}</span>`;
 const icon = {
-  home: '<path d="M3 11 12 4l9 7v9H3z"/>', report: '<rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/>',
+  home: '<path d="M3 11 12 4l9 7v9H3z"/>', down: '<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>', report: '<rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/>',
   box: '<path d="M3 7l9-4 9 4-9 4zM3 7v10l9 4 9-4V7"/>', chat: '<path d="M4 5h16v11H9l-5 4z"/>', menu: '<path d="M4 6h16M4 12h16M4 18h16"/>',
   bell: '<path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4zM10 20a2 2 0 0 0 4 0"/>', mic: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>',
   draw: '<path d="M4 4h16v16H4zM4 10h16M10 10v10"/>', check: '<path d="M5 12l4 4 10-10"/>', warn: '<path d="M12 3l9 17H3zM12 10v4M12 17v.5"/>',
@@ -81,11 +93,119 @@ const ic = (n, s, c) => `<svg width="${s || 22}" height="${s || 22}" viewBox="0 
 const logo = s => `<svg width="${s}" height="${s}" viewBox="0 0 30 30" aria-hidden="true"><path d="M4 15 L15 5 L26 15 V26 H4 Z" fill="none" stroke="#F2B233" stroke-width="2.5" stroke-linejoin="round"/><rect x="12" y="17" width="6" height="9" fill="#F2B233"/></svg>`;
 const driveThumb = (id, w) => `https://drive.google.com/thumbnail?id=${encodeURIComponent(id)}&sz=w${w || 600}`;
 const driveView = id => `https://drive.google.com/file/d/${encodeURIComponent(id)}/view`;
+const VIEWSETS = {}; let viewSetN = 0;
 function thumbs(files) {
   if (!files || !files.length) return '';
-  return `<div class="thumbs">${files.map(f => `<a href="${driveView(f.id)}" target="_blank" rel="noopener" title="${esc(f.name)}">${
+  const set = 'v' + (++viewSetN); VIEWSETS[set] = files; if (viewSetN % 400 === 0) Object.keys(VIEWSETS).slice(0, 300).forEach(k => delete VIEWSETS[k]);
+  return `<div class="thumbs">${files.map((f, i) => `<a href="#" data-vs="${set}" data-vi="${i}" title="${esc(f.name)}">${
     /image|pdf/.test(f.type || '') || !f.type ? `<img loading="lazy" src="${driveThumb(f.id, 300)}" alt="${esc(f.name)}" onerror="this.replaceWith(document.createTextNode('${esc(T('Open file'))}'))">` : esc(f.name)}</a>`).join('')}</div>`;
 }
+
+/* ------------------------------------------------------------------ IN-APP VIEWER (photos and PDFs; pinch to zoom; no redirect) */
+const PDFJS = (CFG.PDFJS || 'https://cdn.jsdelivr.net/npm/pdfjs-dist@6.2.108/legacy/build/');
+let pdfLib = null; const fileCache = {};
+async function loadPdfLib() {
+  if (pdfLib) return pdfLib;
+  const lib = await import(PDFJS + 'pdf.min.mjs');
+  try {  // run the PDF worker from a local copy (a worker cannot start straight from another website)
+    const src = await (await fetch(PDFJS + 'pdf.worker.min.mjs')).text();
+    lib.GlobalWorkerOptions.workerPort = new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })), { type: 'module' });
+  } catch (e) { lib.GlobalWorkerOptions.workerSrc = PDFJS + 'pdf.worker.min.mjs'; }
+  return (pdfLib = lib);
+}
+async function fileBytes(id) {
+  if (fileCache[id]) return fileCache[id];
+  const r = await api('file_get', { id }, { quiet: true });
+  const bin = atob(r.b64), u8 = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+  const keys = Object.keys(fileCache); if (keys.length > 6) delete fileCache[keys[0]];
+  return (fileCache[id] = { bytes: u8, type: r.type, name: r.name });
+}
+const isPdf = f => /pdf/i.test(f.type || '') || /\.pdf$/i.test(f.name || '');
+const isImg = f => /^image\//i.test(f.type || '') || (!f.type && !isPdf(f));
+function openViewer(files, start) {
+  let idx = start || 0, zoom = 1, pdfDoc = null, renderToken = 0;
+  let host = document.getElementById('viewer-root'); if (!host) { host = document.createElement('div'); host.id = 'viewer-root'; document.body.appendChild(host); }
+  const lastFocus = document.activeElement;
+  host.innerHTML = `<div class="vw" role="dialog" aria-modal="true" aria-label="${esc(T('Viewer'))}">
+    <div class="vw-top"><button type="button" class="vw-b vw-x" aria-label="${esc(T('Close'))}">×</button><span class="vw-name"></span><span class="vw-n"></span>
+      <button type="button" class="vw-b vw-dl" aria-label="${esc(T('Save to phone'))}">${ic('down', 20)}</button></div>
+    <div class="vw-stage" tabindex="0"><div class="vw-body"></div></div>
+    <button type="button" class="vw-b vw-prev" aria-label="${esc(T('Previous'))}">‹</button><button type="button" class="vw-b vw-next" aria-label="${esc(T('Next'))}">›</button>
+    <div class="vw-zoom"><button type="button" class="vw-b" data-z="-" aria-label="${esc(T('Zoom out'))}">−</button><button type="button" class="vw-b" data-z="1">${T('Fit')}</button><button type="button" class="vw-b" data-z="+" aria-label="${esc(T('Zoom in'))}">+</button></div></div>`;
+  const vw = $('.vw', host), stage = $('.vw-stage', host), body = $('.vw-body', host);
+  document.body.style.overflow = 'hidden';
+  const close = () => { renderToken++; host.innerHTML = ''; document.body.style.overflow = ''; document.removeEventListener('keydown', onKey); if (lastFocus && lastFocus.focus) lastFocus.focus(); };
+  const onKey = e => { if (e.key === 'Escape') close(); else if (e.key === 'ArrowRight') go(1); else if (e.key === 'ArrowLeft') go(-1); };
+  document.addEventListener('keydown', onKey);
+  const applyZoom = (z, cx, cy) => {
+    const old = zoom; zoom = Math.max(1, Math.min(6, z));
+    const rect = stage.getBoundingClientRect(); cx = cx == null ? rect.width / 2 : cx - rect.left; cy = cy == null ? rect.height / 2 : cy - rect.top;
+    const sx = (stage.scrollLeft + cx) / old, sy = (stage.scrollTop + cy) / old;
+    body.style.width = (zoom * 100) + '%';
+    stage.scrollLeft = sx * zoom - cx; stage.scrollTop = sy * zoom - cy;
+    vw.classList.toggle('zoomed', zoom > 1.01);
+  };
+  const show = async () => {
+    const f = files[idx], token = ++renderToken; zoom = 1; body.style.width = '100%'; vw.classList.remove('zoomed'); pdfDoc = null;
+    $('.vw-name', host).textContent = f.name || '';
+    $('.vw-n', host).textContent = files.length > 1 ? (idx + 1) + ' / ' + files.length : '';
+    $('.vw-prev', host).hidden = files.length < 2; $('.vw-next', host).hidden = files.length < 2;
+    body.innerHTML = `<div class="vw-msg">${T('Loading…')}</div>`; stage.scrollTop = 0; stage.scrollLeft = 0;
+    try {
+      if (isPdf(f)) {
+        const [lib, file] = await Promise.all([loadPdfLib(), fileBytes(f.id)]);
+        if (token !== renderToken) return;
+        pdfDoc = await lib.getDocument({ data: file.bytes.slice() }).promise;
+        body.innerHTML = '';
+        const w = stage.clientWidth || 360, dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+        for (let p = 1; p <= pdfDoc.numPages && token === renderToken; p++) {
+          const page = await pdfDoc.getPage(p), base = page.getViewport({ scale: 1 });
+          const vp = page.getViewport({ scale: (w / base.width) * dpr * 2 });  // drawn sharp enough to zoom in
+          const c = document.createElement('canvas'); c.width = vp.width; c.height = vp.height; c.className = 'vw-page'; c.setAttribute('aria-label', T('Page') + ' ' + p);
+          body.appendChild(c);
+          await page.render({ canvas: c, canvasContext: c.getContext('2d'), viewport: vp }).promise;
+        }
+      } else if (isImg(f)) {
+        const img = new Image(); img.className = 'vw-img'; img.alt = f.name || '';
+        img.onerror = async () => { try { const file = await fileBytes(f.id); if (token === renderToken) img.src = URL.createObjectURL(new Blob([file.bytes], { type: file.type })); } catch (e) { body.innerHTML = `<div class="vw-msg">${esc(e.message)}</div>`; } img.onerror = null; };
+        img.src = driveThumb(f.id, 2400);
+        body.innerHTML = ''; body.appendChild(img);
+      } else {
+        body.innerHTML = `<div class="vw-msg">${esc(f.name || '')}<br><br>${T('This file type cannot be shown in the app. Use the save button above.')}</div>`;
+      }
+    } catch (e) { if (token === renderToken) body.innerHTML = `<div class="vw-msg">${T('Could not open this file')}: ${esc(e.message || e)}</div>`; }
+  };
+  const go = d => { if (files.length < 2) return; idx = (idx + d + files.length) % files.length; show(); };
+  $('.vw-x', host).onclick = close; $('.vw-prev', host).onclick = () => go(-1); $('.vw-next', host).onclick = () => go(1);
+  $$('[data-z]', host).forEach(b => b.onclick = () => applyZoom(b.dataset.z === '1' ? 1 : zoom * (b.dataset.z === '+' ? 1.6 : 1 / 1.6)));
+  $('.vw-dl', host).onclick = async () => {
+    try { const f = files[idx], file = await fileBytes(f.id), blob = new Blob([file.bytes], { type: file.type }), name = file.name || f.name || 'file';
+      const asFile = new File([blob], name, { type: file.type });
+      if (navigator.canShare && navigator.canShare({ files: [asFile] })) await navigator.share({ files: [asFile] });
+      else { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); a.remove(); }
+    } catch (e) { if (e && e.name !== 'AbortError') toast(e.message, 4000); }
+  };
+  // pinch to zoom, double tap, swipe between files
+  let pinch = null, pinchedAt = 0, lastTap = 0, swipe = null;
+  const tdist = t => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+  const startAt = (x, y) => { swipe = Date.now() - pinchedAt > 400 ? { x, y, t: Date.now() } : null; };
+  const endAt = (x, y) => {
+    if (!swipe || Date.now() - pinchedAt < 400) { swipe = null; return; }
+    const dx = x - swipe.x, dy = y - swipe.y, fast = Date.now() - swipe.t < 600; swipe = null;
+    if (zoom <= 1.01 && fast && Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.5 && !pdfDoc) go(dx < 0 ? 1 : -1);
+    else if (Math.abs(dx) < 10 && Math.abs(dy) < 10) { const now = Date.now(); if (now - lastTap < 300) { applyZoom(zoom > 1.01 ? 1 : 2.5, x, y); lastTap = 0; } else lastTap = now; }
+  };
+  stage.addEventListener('touchstart', e => { if (e.touches.length === 2) { pinch = { d: tdist(e.touches) || 1, z: zoom }; swipe = null; } else if (e.touches.length === 1) startAt(e.touches[0].clientX, e.touches[0].clientY); }, { passive: true });
+  stage.addEventListener('touchmove', e => { if (pinch && e.touches.length === 2) { e.preventDefault(); pinchedAt = Date.now();
+    applyZoom(pinch.z * tdist(e.touches) / pinch.d, (e.touches[0].clientX + e.touches[1].clientX) / 2, (e.touches[0].clientY + e.touches[1].clientY) / 2); } }, { passive: false });
+  stage.addEventListener('touchend', e => { if (e.touches.length < 2) pinch = null; if (!e.touches.length && e.changedTouches[0]) endAt(e.changedTouches[0].clientX, e.changedTouches[0].clientY); }, { passive: true });
+  stage.addEventListener('pointerdown', e => { if (e.pointerType === 'mouse') startAt(e.clientX, e.clientY); });
+  stage.addEventListener('pointerup', e => { if (e.pointerType === 'mouse') endAt(e.clientX, e.clientY); });
+  stage.addEventListener('wheel', e => { if (e.ctrlKey) { e.preventDefault(); applyZoom(zoom * (e.deltaY < 0 ? 1.1 : 0.9), e.clientX, e.clientY); } }, { passive: false });
+  stage.focus();
+  show();
+}
+document.addEventListener('click', e => { const a = e.target.closest && e.target.closest('[data-vs]'); if (!a || !VIEWSETS[a.dataset.vs]) return; e.preventDefault(); openViewer(VIEWSETS[a.dataset.vs], Number(a.dataset.vi) || 0); });
 
 /* ------------------------------------------------------------------ server calls */
 async function api(action, payload, opts) {
@@ -768,56 +888,75 @@ const DSTAT = {
   pushed: ['With builder: acknowledge or object', 'blue'], objection: ['Builder objection', 'red'], gfc: ['Good for construction', 'green'],
   superseded: ['Superseded', 'gray'], replaced: ['Replaced by newer revision', 'gray']
 };
+const dstat = d => isRefK(kindOf(d)) && d.status === 'approved' ? ['Approved', 'green'] : (DSTAT[d.status] || [d.status, 'gray']);
 ROUTES.drawings = (arg) => {
   const tab = arg === '~old' ? 'old' : 'current';
-  const groups = {};
-  (D().drawings || []).filter(inSub).forEach(d => { (groups[d.group] = groups[d.group] || []).push(d); });
+  const groups = {}, kf = S.dkind || '';
+  (D().drawings || []).filter(inSub).filter(d => !kf || kindOf(d) === kf).forEach(d => { (groups[d.group] = groups[d.group] || []).push(d); });
+  const kinds = [...new Set((D().drawings || []).map(kindOf))];
+  const filter = kinds.length > 1 ? `<div class="chips2" style="margin:0 0 8px">${[['', 'All types']].concat(kinds.map(k => [k, DKIND[k][0]])).map(([k, l]) => `<button type="button" class="chip2 ${kf === k ? 'on' : ''}" data-dk="${k}">${esc(T(l))}</button>`).join('')}</div>` : '';
   const rows = Object.values(groups).map(revs => revs.sort((a, b) => b.rev - a.rev)).filter(revs => tab === 'old' || true)
     .flatMap(revs => tab === 'current' ? [revs.find(r => r.status !== 'superseded' && r.status !== 'replaced') || revs[0]] : revs.filter(r => r.status === 'superseded' || r.status === 'replaced'))
     .filter(Boolean).sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)))
-    .map(d => { const [lbl, tone] = DSTAT[d.status] || [d.status, 'gray'];
+    .map(d => { const [lbl, tone] = dstat(d);
       return `<a class="row" href="#drawing/${d.id}"><span style="width:56px;height:56px;flex:none;border-radius:8px;overflow:hidden;background:#E8EEF7;border:1px solid #C7D2E3">${d.files && d.files[0] ? `<img loading="lazy" src="${driveThumb(d.files[0].id, 160)}" alt="" style="width:100%;height:100%;object-fit:cover">` : ''}</span>
-      <span class="grow"><span class="t" style="display:block">${esc(SP(d.sub))} · ${esc(d.title)}</span><span class="s">${T('Rev')} ${esc(d.rev)} · ${esc(fdate(d.updatedAt))}</span><br>${tag(lbl, tone)}</span></a>`; });
+      <span class="grow"><span class="t" style="display:block">${esc(SP(d.sub))} · ${esc(d.title)}</span><span class="s">${T('Rev')} ${esc(d.rev)} · ${esc(fdate(d.updatedAt))}</span><br>${tag(DKIND[kindOf(d)][0], DKIND[kindOf(d)][1])} ${tag(lbl, tone)}</span></a>`; });
+  if (filter) rows.unshift(filter);
+  if (filter && rows.length === 1) rows.push(`<div class="empty">${T('No drawings of this type.')}</div>`);
   return { chips: true, html: listPage({ route: 'drawings', title: 'Drawings', sub: 'Architect issues → owner (and vastu if needed) approve → pushed to builder → builder acknowledges', tabs: [['current', 'Current'], ['old', 'Old revisions']], tab,
     add: (isRole('architect') ? `<button class="btn" id="newdwg">+ ${T('Issue drawing')}</button>` : '') + (isApprover() ? `<button class="btn ghost" id="finaldwg">+ ${T('Add finalised drawing')}</button>` : ''), rows, empty: 'No drawings yet.' }),
-    bind(root) { const b = $('#newdwg', root); if (b) b.onclick = () => drawingForm(); const f = $('#finaldwg', root); if (f) f.onclick = () => finalDrawingForm(); } };
+    bind(root) { const b = $('#newdwg', root); if (b) b.onclick = () => drawingForm(); const f = $('#finaldwg', root); if (f) f.onclick = () => finalDrawingForm();
+      $$('[data-dk]', root).forEach(x => x.onclick = () => { S.dkind = x.dataset.dk; render(); }); } };
 };
 function drawingForm(group) {
   const prev = group ? (D().drawings || []).filter(d => d.group === group).sort((a, b) => b.rev - a.rev)[0] : null;
-  openForm({ title: prev ? 'Issue new revision' : 'Issue drawing', values: { sub: prev ? prev.sub : defSub(), title: prev ? prev.title : '', needVastu: prev ? prev.vastu !== 'na' : true },
+  const k0 = prev ? kindOf(prev) : 'architectural';
+  openForm({ title: prev ? 'Issue new revision' : 'Issue drawing', values: { sub: prev ? prev.sub : defSub(), title: prev ? prev.title : '', needVastu: prev ? prev.vastu !== 'na' : !['plumbing', 'electrical', 'structural'].includes(k0), kind: k0, viewers: prev ? (prev.viewers || []) : DKIND[k0][2] },
     intro: prev ? esc(T('Current')) + ': ' + esc(prev.title) + ' · Rev ' + esc(prev.rev) + '. ' + esc(T('The new revision goes for approval again.')) : esc(T('It goes to the approving owner (and the vastu consultant if ticked). After approval, you push it to the builder.')),
-    fields: [{ k: 'sub', label: 'For', type: 'select', options: subOptions(true) }, { k: 'title', label: 'Drawing name', req: true, placeholder: 'e.g. Ground floor plan' },
+    fields: [{ k: 'kind', label: 'Type', type: 'select', options: kindOptions(), onChange: (v, root) => setViewerButtons(root, DKIND[v.kind][2]) },
+      { k: 'sub', label: 'For', type: 'select', options: subOptions(true) }, { k: 'title', label: 'Drawing name', req: true, placeholder: 'e.g. Ground floor plan' },
       { k: 'note', label: prev ? 'What changed in this revision' : 'Note', type: 'textarea', req: !!prev }, { k: 'files', label: 'Drawing file (PDF or photo)', type: 'files', req: true },
-      { k: 'needVastu', type: 'check', checkLabel: 'Needs vastu consultant approval', help: 'Untick for drawings vastu does not need to see, e.g. structural, electrical or plumbing.' }],
+      { k: 'viewers', label: 'Who else can see it', type: 'multi', options: viewerOptions(), help: 'Owners, architect and vastu consultant always see every drawing. The builder sees it only after the owner approves it.' },
+      { k: 'needVastu', type: 'check', checkLabel: 'Needs vastu consultant approval', help: 'Untick for drawings vastu does not need to approve, e.g. structural, electrical or plumbing.' }],
     submit: 'Send for approval', onSubmit: v => act('drawing_upload', Object.assign(v, { group: group || '' }), 'Drawing sent for approval') });
+}
+function setViewerButtons(root, list) {
+  $$('#f_viewers button', root).forEach(b => { const on = list.includes(b.dataset.v); b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); });
 }
 // Approving owner adds a drawing that is already final: approved straight away, no approval round.
 function finalDrawingForm(group) {
   const prev = group ? (D().drawings || []).filter(d => d.group === group).sort((a, b) => b.rev - a.rev)[0] : null;
   openForm({ title: prev ? 'Add finalised revision' : 'Add finalised drawing', introTone: 'info',
     intro: esc(T('For drawings that are already final. It is recorded as approved by you, with no approval round.')),
-    values: { sub: prev ? prev.sub : defSub(), title: prev ? prev.title : '', directTo: 'builder' },
-    fields: [{ k: 'sub', label: 'For', type: 'select', options: subOptions(true) }, { k: 'title', label: 'Drawing name', req: true, placeholder: 'e.g. Ground floor plan' },
+    values: { sub: prev ? prev.sub : defSub(), title: prev ? prev.title : '', directTo: 'builder', kind: prev ? kindOf(prev) : 'architectural', viewers: prev ? (prev.viewers || []) : [], share: 'no' },
+    fields: [{ k: 'kind', label: 'Type', type: 'select', options: kindOptions(), onChange: (v, root) => setViewerButtons(root, DKIND[v.kind][2]) },
+      { k: 'sub', label: 'For', type: 'select', options: subOptions(true) }, { k: 'title', label: 'Drawing name', req: true, placeholder: 'e.g. Ground floor plan' },
       { k: 'note', label: 'Note', type: 'textarea' }, { k: 'files', label: 'Drawing file (PDF or photo)', type: 'files', req: true },
+      { k: 'viewers', label: 'Who else can see it', type: 'multi', options: viewerOptions(), help: 'Owners, architect and vastu consultant always see every drawing.' },
       { k: 'directTo', label: 'Next step', type: 'seg', options: [['builder', 'Send to builder to accept'], ['site', 'Already in use at site']],
-        help: 'Already in use at site marks it Good for construction straight away.' }],
-    submit: 'Approve and add', submitTone: 'green', onSubmit: v => act('drawing_upload', Object.assign(v, { group: group || '', direct: true }), 'Finalised drawing added') });
+        help: 'Already in use at site marks it Good for construction straight away.', show: v => !isRefK(v.kind) },
+      { k: 'share', label: 'Show to the builder?', type: 'seg', options: [['no', 'No'], ['yes', 'Yes']], show: v => isRefK(v.kind) }],
+    submit: 'Approve and add', submitTone: 'green', onSubmit: v => act('drawing_upload', Object.assign(v, { group: group || '', direct: true, builderShare: v.share === 'yes' }), 'Finalised drawing added') });
 }
 ROUTES.drawing = (id) => {
   const d = (D().drawings || []).find(x => x.id === id); if (!d) return notFound();
-  const [lbl, tone] = DSTAT[d.status] || [d.status, 'gray'];
+  const [lbl, tone] = dstat(d), kd = kindOf(d), ref = isRefK(kd);
   const revs = (D().drawings || []).filter(x => x.group === d.group).sort((a, b) => b.rev - a.rev);
   const vt = d.vastu === 'approved' || d.vastu === 'na' ? 'done' : d.vastu === 'rejected' ? 'bad' : 'now', ot = d.owner === 'approved' ? 'done' : d.owner === 'rejected' ? 'bad' : 'now';
   const canVote = d.status === 'review' && ((isRole('vastu') && d.vastu === 'pending') || (isApprover() && d.owner === 'pending'));
   const btns = [];
   if (canVote) btns.push(`<button class="btn red" data-vote="rejected">${T('Reject')}</button><button class="btn green" data-vote="approved">${T('Approve')}</button>`);
-  if (isRole('architect') && d.status === 'approved') btns.push(`<button class="btn gold" id="push">${T('Push to builder')}</button>`);
+  if (isRole('architect') && d.status === 'approved' && !ref) btns.push(`<button class="btn gold" id="push">${T('Push to builder')}</button>`);
   if (isRole('builder') && d.status === 'pushed' && d.builder === 'pending') btns.push(`<button class="btn red" id="object">${T('Raise objection')}</button><button class="btn green" id="accept">${T('Acknowledge & accept')}</button>`);
   if ((isOwner() || isRole('architect')) && d.status === 'review' && (d.vastu === 'pending' || d.vastu === 'na')) btns.push(`<button class="btn ghost small" id="vtog">${d.vastu === 'na' ? T('Also ask vastu approval') : T('Vastu not needed')}</button>`);
   if (d.direct && isApprover() && d.rev === revs[0].rev && ['pushed', 'objection', 'gfc'].includes(d.status)) btns.push(`<button class="btn ghost" id="finalrev">${T('Add finalised revision')}</button>`);
   if (isRole('architect') && d.status === 'objection') btns.push(`<button class="btn ghost" id="clarify">${T('Clarify (no change)')}</button>`);
   if (isRole('architect') && ['review', 'rejected', 'approved', 'objection', 'pushed', 'gfc'].includes(d.status) && d.rev === revs[0].rev) btns.push(`<button class="btn" id="newrev">${T('Issue new revision')}</button>`);
-  return { html: `<div class="stack">${header(d.title, tag(lbl, tone) + ' ' + tag(SP(d.sub), 'gray'), T('Drawing') + ' · Rev ' + esc(d.rev))}
+  const canEditAccess = isOwner() || isRole('architect');
+  const accessCard = `<section class="card"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><h3 style="font-size:17px">${ic('people', 18)} ${T('Who can see this')}</h3>${canEditAccess ? `<button class="btn ghost small" id="access">${T('Change')}</button>` : ''}</div>
+    <div class="sub" style="margin-top:6px">${T('Owners, architect, vastu consultant')}${viewerNames(d).length ? ', ' + viewerNames(d).map(esc).join(', ') : ''}</div>
+    <div class="sub">${T('Builder')}: ${ref ? (d.builderShare ? T('yes, shared by owner') + (d.status === 'approved' ? '' : ' (' + T('after approval') + ')') : T('no')) : T('after owner approval and push')}</div></section>`;
+  return { html: `<div class="stack">${header(d.title, tag(lbl, tone) + ' ' + tag(DKIND[kd][0], DKIND[kd][1]) + ' ' + tag(SP(d.sub), 'gray'), T(ref ? DKIND[kd][0] : 'Drawing') + ' · Rev ' + esc(d.rev))}
     ${d.status === 'superseded' || d.status === 'replaced' ? `<div class="alert bad"><b>${T('Do not build from this revision.')}</b> ${T('A newer revision exists.')}</div>` : ''}
     ${d.status === 'gfc' ? (d.builderBy ? `<div class="alert good"><b>${T('Good for construction.')}</b> ${T('Approved, and acknowledged by the builder as agreed and accepted')} · ${esc(U(d.builderBy).name)} · ${esc(ftime(d.builderAt))}</div>`
       : `<div class="alert good"><b>${T('Good for construction.')}</b> ${T('Finalised drawing, marked final by owner (already in use at site)')} · ${esc(U(d.ownerBy).name)} · ${esc(ftime(d.ownerAt))}</div>`) : ''}
@@ -827,17 +966,22 @@ ROUTES.drawing = (id) => {
       ${tl('done', `<b>${T(d.direct ? 'Added as finalised by' : 'Issued by')} ${esc(U(d.createdBy).name)}</b> · ${esc(ftime(d.createdAt))}`)}
       ${tl(vt, `<b>${T('Vastu consultant')}:</b> ${esc(T(d.direct ? 'not asked (finalised drawing)' : d.vastu === 'na' ? 'not needed for this drawing' : d.vastu || 'pending'))}${d.vastuBy ? ' · ' + esc(U(d.vastuBy).name) + ' · ' + esc(ftime(d.vastuAt)) : ''}${d.vastuNote ? `<br>"${esc(d.vastuNote)}"` : ''}`)}
       ${tl(ot, `<b>${T('Approving owner')}:</b> ${esc(T(d.owner || 'pending'))}${d.ownerBy ? ' · ' + esc(U(d.ownerBy).name) + ' · ' + esc(ftime(d.ownerAt)) : ''}${d.ownerNote ? `<br>"${esc(d.ownerNote)}"` : ''}`)}
-      ${tl(d.pushedAt || (d.direct && d.status === 'gfc') ? 'done' : '', `<b>${T('Pushed to builder')}</b>${d.pushedAt ? ' · ' + esc(ftime(d.pushedAt)) : d.direct ? ' — ' + T('not needed, already in use at site') : ' — ' + T('after both approve')}`)}
+      ${ref ? '' : tl(d.pushedAt || (d.direct && d.status === 'gfc') ? 'done' : '', `<b>${T('Pushed to builder')}</b>${d.pushedAt ? ' · ' + esc(ftime(d.pushedAt)) : d.direct ? ' — ' + T('not needed, already in use at site') : ' — ' + T('after both approve')}`)}
       ${tl(d.builder === 'accepted' ? 'done' : d.builder === 'objected' ? 'bad' : d.builder === 'pending' ? 'now' : '', `<b>${T('Builder acknowledgement')}:</b> ${esc(T(d.builder === 'accepted' ? 'agreed and accepted for construction' : d.builder || 'not yet'))}${d.builderBy ? ' · ' + esc(U(d.builderBy).name) + ' · ' + esc(ftime(d.builderAt)) : ''}${d.builderNote ? `<br>"${esc(d.builderNote)}"` : ''}`)}
     </div></section>
     ${btns.length ? `<div class="btns">${btns.join('')}</div>` : ''}
+    ${accessCard}
     <div class="btns"><button class="btn ghost small" data-go="queries/new?ref=drawing:${d.id}">${T('Ask a query on this drawing')}</button>${waButton('Tathastu · ' + d.title + ' Rev ' + d.rev + ' (' + SP(d.sub) + '): ' + T(lbl))}</div>
     ${commentsBlock('drawing', d.id)}
-    ${revs.length > 1 ? `<section class="card"><h3 style="font-size:17px;margin-bottom:4px">${T('All revisions')}</h3>${revs.map(r => `<a class="row" href="#drawing/${r.id}"><span class="grow">Rev ${esc(r.rev)} · ${esc(fdate(r.createdAt))}${r.note ? ' · ' + esc(r.note) : ''}</span>${tag((DSTAT[r.status] || [r.status])[0], (DSTAT[r.status] || [0, 'gray'])[1])}</a>`).join('')}</section>` : ''}
+    ${revs.length > 1 ? `<section class="card"><h3 style="font-size:17px;margin-bottom:4px">${T('All revisions')}</h3>${revs.map(r => `<a class="row" href="#drawing/${r.id}"><span class="grow">Rev ${esc(r.rev)} · ${esc(fdate(r.createdAt))}${r.note ? ' · ' + esc(r.note) : ''}</span>${tag(dstat(r)[0], dstat(r)[1])}</a>`).join('')}</section>` : ''}
   </div>`, bind(root) {
     $$('[data-vote]', root).forEach(b => b.onclick = () => { const dec = b.dataset.vote;
-      openForm({ title: dec === 'approved' ? 'Approve drawing' : 'Reject drawing', fields: [{ k: 'note', label: dec === 'approved' ? 'Remark (optional)' : 'Reason for rejecting', type: 'textarea', req: dec !== 'approved' }],
-        submit: dec === 'approved' ? 'Approve' : 'Reject', submitTone: dec === 'approved' ? 'green' : 'redfill', onSubmit: v => act('drawing_vote', { id, decision: dec, note: v.note }, 'Saved') }); });
+      const shareQ = dec === 'approved' && ref && isOwner();
+      openForm({ title: dec === 'approved' ? 'Approve drawing' : 'Reject drawing', values: { share: d.builderShare ? 'yes' : 'no' },
+        fields: [{ k: 'note', label: dec === 'approved' ? 'Remark (optional)' : 'Reason for rejecting', type: 'textarea', req: dec !== 'approved' }]
+          .concat(shareQ ? [{ k: 'share', label: 'Show to the builder?', type: 'seg', options: [['no', 'No'], ['yes', 'Yes']] }] : []),
+        submit: dec === 'approved' ? 'Approve' : 'Reject', submitTone: dec === 'approved' ? 'green' : 'redfill',
+        onSubmit: v => act('drawing_vote', Object.assign({ id, decision: dec, note: v.note }, shareQ ? { builderShare: v.share === 'yes' } : {}), 'Saved') }); });
     const on = (sel, fn) => { const el = $(sel, root); if (el) el.onclick = fn; };
     on('#push', () => act('drawing_push', { id }, 'Pushed to builder'));
     on('#accept', () => openForm({ title: 'Acknowledge & accept drawing', introTone: 'warn',
@@ -850,6 +994,11 @@ ROUTES.drawing = (id) => {
     on('#clarify', () => openForm({ title: 'Clarify objection', intro: esc(T('Use this when no drawing change is needed. To change the drawing, issue a new revision instead.')), fields: [{ k: 'note', label: 'Clarification', type: 'textarea', req: true }, { k: 'photos', label: 'Sketch or photo (optional)', type: 'photos' }], submit: 'Send to builder', onSubmit: v => act('drawing_clarify', { id, note: v.note, photos: v.photos }, 'Sent') }));
     on('#newrev', () => drawingForm(d.group));
     on('#finalrev', () => finalDrawingForm(d.group));
+    on('#access', () => openForm({ title: 'Who can see this', values: { viewers: d.viewers || [], share: d.builderShare ? 'yes' : 'no' },
+      intro: esc(T('Owners, architect and vastu consultant always see every drawing.')),
+      fields: [{ k: 'viewers', label: 'Also show to', type: 'multi', options: viewerOptions() }]
+        .concat(ref && isOwner() ? [{ k: 'share', label: 'Show to the builder?', type: 'seg', options: [['no', 'No'], ['yes', 'Yes']] }] : []),
+      submit: 'Save', onSubmit: v => act('drawing_access', Object.assign({ id, viewers: v.viewers || [] }, ref && isOwner() ? { builderShare: v.share === 'yes' } : {}), 'Saved') }));
   } };
 };
 
