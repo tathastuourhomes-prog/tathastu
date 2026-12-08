@@ -1,5 +1,6 @@
 /* Hindi translations. English text is the key; anything missing simply shows in English. */
 self.TT_HI = {
+  'How did the work go? (optional)': 'काम कितना हुआ? (चाहें तो)', 'Site photos (optional)': 'साइट फ़ोटो (चाहें तो)', 'Material used today (optional)': 'आज लगा माल (चाहें तो)', 'Any problem? (optional)': 'कोई समस्या? (चाहें तो)',
   'Workers (optional)': 'कारीगर (चाहें तो)', "Today's work (optional)": 'आज का काम (चाहें तो)',
   'Not saved': 'सेव नहीं हुआ',
   'Phone notifications': 'फ़ोन नोटिफ़िकेशन', 'Turn on again': 'फिर से चालू करें', 'Send me a test': 'मुझे टेस्ट भेजें', 'On for this phone.': 'इस फ़ोन पर चालू है।', 'Off for this phone.': 'इस फ़ोन पर बंद है।',
